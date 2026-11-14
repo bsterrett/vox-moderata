@@ -1,0 +1,6 @@
+[profile dense-reader-polly]
+role_arn = arn:aws:iam::ACCOUNT_ID:role/DenseReaderPollyTestRole
+source_profile = dense-reader-source
+region = us-west-2
+role_session_name = dense-reader-polly-test
+duration_seconds = 3600

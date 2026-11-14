@@ -1,0 +1,27 @@
+{
+  "description": "Provider-neutral listening sample spanning prose, structure, numbers, citations, math-like text, OCR, and generated transitions.",
+  "entries": [
+    {"slug": "adolescence-of-technology", "category": "heading", "contains": "The Adolescence of Technology"},
+    {"slug": "adolescence-of-technology", "category": "ordinary_prose", "contains": "There is a scene in the movie version"},
+    {"slug": "adolescence-of-technology", "category": "quoted_phrase", "contains": "country of geniuses in a datacenter"},
+    {"slug": "adolescence-of-technology", "category": "numbers", "contains": "10–100x human speed"},
+    {"slug": "adolescence-of-technology", "category": "numbers_and_note", "contains": "could be as little as 1–2 years away"},
+    {"slug": "adolescence-of-technology", "category": "technical_term", "contains": "Constitutional AI (along with similar alignment methods)"},
+
+    {"slug": "critical-look-at-lean4", "category": "heading", "contains": "The current status of things"},
+    {"slug": "critical-look-at-lean4", "category": "generated_transition", "contains": "The article now shows a screenshot", "occurrence": 0},
+    {"slug": "critical-look-at-lean4", "category": "ocr_prose", "contains": "Lean has a small trusted kernel"},
+    {"slug": "critical-look-at-lean4", "category": "technical_prose", "contains": "possibilities of \"sea monsters\""},
+    {"slug": "critical-look-at-lean4", "category": "technical_prose", "contains": "One of the main things which makes Lean4 logically complex"},
+    {"slug": "critical-look-at-lean4", "category": "ocr_table", "contains": "Reported wall time"},
+    {"slug": "critical-look-at-lean4", "category": "generated_transition", "contains": "Returning to the article", "occurrence": 3},
+
+    {"slug": "preventing-hidden-reasoning-pdf", "category": "heading", "contains": "PREVENTING LANGUAGE MODELS FROM HIDING THEIR REASONING"},
+    {"slug": "preventing-hidden-reasoning-pdf", "category": "citation", "contains": "Wei et al., 2022; Lewkowycz et al., 2022"},
+    {"slug": "preventing-hidden-reasoning-html", "category": "numeric_range", "contains": "Ages are in the range [0,63]"},
+    {"slug": "preventing-hidden-reasoning-html", "category": "math_markup", "contains": "while Context-aware paraphrasing also includes"},
+    {"slug": "preventing-hidden-reasoning-pdf", "category": "figure_caption", "contains": "Figure 1: Demonstration of encoded reasoning"},
+    {"slug": "preventing-hidden-reasoning-pdf", "category": "table_placeholder", "contains": "Table available for inspection", "occurrence": 0},
+    {"slug": "preventing-hidden-reasoning-pdf", "category": "raw_url", "contains": "Code: https://github.com/redwoodresearch"}
+  ]
+}

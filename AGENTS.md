@@ -1,0 +1,48 @@
+# Project guidance
+
+## Purpose
+
+Build a mobile-first web reading companion for dense documents. It should combine
+speech with user-controlled pacing, structure-aware navigation, and immediate
+access to the text, figures, and links that support understanding.
+
+## Current phase
+
+This project is in product discovery. Do not commit the project to a framework,
+speech vendor, parser, cloud provider, or data model until the relevant product
+decision is recorded in `docs/decisions.md`.
+
+## Product principles
+
+- Optimize for comprehension rather than uninterrupted playback.
+- Treat sentence, paragraph, heading, figure, equation, citation, and link
+  boundaries as first-class data.
+- Make pause, replay, previous, next, and resume easy with one hand and, where
+  the platform permits it, from the lock screen or a headset.
+- Keep the current spoken passage visibly anchored in the source document.
+- Preserve source fidelity. Make omitted, transformed, or unparseable material
+  apparent instead of silently discarding it.
+- Deploy as a hosted mobile web experience first, with desktop access through the
+  same application. Consider native Android only if browser constraints become
+  material in real use.
+- Preserve reading position across devices once identity and synchronization are
+  introduced; the storage and authentication mechanisms remain undecided.
+- Treat imported documents, reading history, and notes as private user data.
+
+## Engineering expectations
+
+- Keep secrets out of the repository and provide `.env.example` entries when a
+  service needs configuration.
+- Prefer small, replaceable adapters around document extraction and speech
+  providers so early vendor choices do not become the application architecture.
+- Add tests for structure preservation and playback/navigation state before
+  expanding the ingestion formats.
+- Update the product brief and decision log when implementation changes their
+  assumptions.
+- Commit and push coherent milestone work to the configured project remote as a
+  routine part of implementation. Ask before publishing only when intent or
+  scope is unclear, a problem is detected, or the change warrants additional
+  caution.
+- Before each commit, review the staged diff, keep generated and private data out
+  of version control, run proportionate tests, and perform a redacted secret
+  scan when credentials or configuration could be affected.

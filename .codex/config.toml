@@ -1,0 +1,4 @@
+#:schema https://developers.openai.com/codex/config-schema.json
+
+# Project-level Codex configuration belongs here. This file is deliberately
+# minimal so contributors keep their own model, approval, and sandbox defaults.

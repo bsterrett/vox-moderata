@@ -1,0 +1,43 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+.aws/
+.secrets/
+credentials
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Editor and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs and temporary output
+*.log
+tmp/
+temp/
+
+# Dependencies and generated builds (refine after choosing the stack)
+node_modules/
+dist/
+build/
+coverage/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Local research environments and generated corpus artifacts
+.venv/
+.cache/
+.tools/
+runs/
+
+# Private local listening feedback
+dense-reader-listening-review*.json

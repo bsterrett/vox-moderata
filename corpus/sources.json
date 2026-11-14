@@ -1,0 +1,24 @@
+{
+  "sources": [
+    {
+      "slug": "adolescence-of-technology",
+      "kind": "html",
+      "url": "https://darioamodei.com/essay/the-adolescence-of-technology"
+    },
+    {
+      "slug": "critical-look-at-lean4",
+      "kind": "html",
+      "url": "https://www.lesswrong.com/posts/zHhGa3iQBQcdSifFL/a-critical-look-at-lean4-1"
+    },
+    {
+      "slug": "preventing-hidden-reasoning-pdf",
+      "kind": "pdf",
+      "url": "https://arxiv.org/pdf/2310.18512"
+    },
+    {
+      "slug": "preventing-hidden-reasoning-html",
+      "kind": "html_reference",
+      "url": "https://arxiv.org/html/2310.18512v2"
+    }
+  ]
+}

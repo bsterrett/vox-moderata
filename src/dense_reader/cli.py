@@ -1,0 +1,468 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import boto3
+
+from .audit import audit_document, write_audit
+from .capture import capture_rendered_url, capture_url
+from .compare import compare_documents, write_comparison
+from .listening_comparison import write_listening_comparison
+from .models import SpikeDocument
+from .narration import NarrationPolicy
+from .narration_comparison import write_narration_comparison
+from .narration_review import build_narration_review
+from .ocr import ocr_document_images
+from .pdf_extract import blocks_from_docling, convert_pdf, write_pdf_summary
+from .polly import DEFAULT_NEURAL_PRICE_PER_MILLION_USD, estimate_polly_cost, synthesize_polly_sample
+from .report import write_document
+from .sample import build_listening_sample
+from .sapi import synthesize_sapi
+from .segment import segment_blocks
+from .web_extract import blocks_from_xml, extract_variants, title_from_html
+
+
+def ingest_html(url: str, slug: str, runs_dir: Path) -> Path:
+    run_dir = runs_dir / slug
+    source_path = run_dir / "source" / "source.html"
+    metadata = capture_url(url, source_path)
+    html_text = source_path.read_text(encoding="utf-8", errors="replace")
+    selected_html = html_text
+    variants = extract_variants(html_text, metadata.resolved_url, run_dir / "extraction-static")
+    title, blocks, variant_name = select_best_variant(variants, metadata.resolved_url)
+    warnings: list[str] = [f"selected static extraction variant: {variant_name}"]
+
+    if extraction_is_weak(title, blocks):
+        rendered_path = run_dir / "source" / "rendered.html"
+        rendered_metadata = capture_rendered_url(url, rendered_path)
+        rendered_html = rendered_path.read_text(encoding="utf-8", errors="replace")
+        rendered_variants = extract_variants(
+            rendered_html,
+            rendered_metadata.resolved_url,
+            run_dir / "extraction-rendered",
+        )
+        rendered_title, rendered_blocks, rendered_variant = select_best_variant(
+            rendered_variants,
+            rendered_metadata.resolved_url,
+        )
+        if extraction_score(rendered_title, rendered_blocks) > extraction_score(title, blocks):
+            title = rendered_title
+            blocks = rendered_blocks
+            metadata = rendered_metadata
+            selected_html = rendered_html
+            warnings = [
+                "static extraction failed quality heuristics; browser-rendered fallback used",
+                f"selected rendered extraction variant: {rendered_variant}",
+            ]
+
+    if not title or title.strip().isdigit():
+        fallback_title = title_from_html(selected_html)
+        if fallback_title:
+            warnings.append(f"extractor title replaced from page metadata: {title!r}")
+            title = fallback_title
+    document = SpikeDocument(
+        slug=slug,
+        source_url=url,
+        resolved_url=metadata.resolved_url,
+        title=title,
+        blocks=blocks,
+        narration_units=segment_blocks(blocks),
+        warnings=warnings,
+    )
+    write_document(document, run_dir)
+    return run_dir
+
+
+def ingest_pdf(url: str, slug: str, runs_dir: Path) -> Path:
+    run_dir = runs_dir / slug
+    source_path = run_dir / "source" / "source.pdf"
+    metadata = capture_url(url, source_path, timeout_seconds=120.0)
+    docling_document = convert_pdf(source_path, run_dir / "extraction-docling")
+    write_pdf_summary(docling_document, run_dir / "extraction-docling" / "summary.json")
+    title, blocks = blocks_from_docling(
+        docling_document,
+        metadata.resolved_url,
+        image_dir=run_dir / "images",
+    )
+    document = SpikeDocument(
+        slug=slug,
+        source_url=url,
+        resolved_url=metadata.resolved_url,
+        title=title,
+        blocks=blocks,
+        narration_units=segment_blocks(blocks),
+        warnings=["PDF converted with Docling research adapter"],
+    )
+    write_document(document, run_dir)
+    return run_dir
+
+
+def extraction_score(title: str | None, blocks: list) -> int:
+    text_size = sum(len(block.text) for block in blocks)
+    structure_bonus = sum(100 for block in blocks if block.kind == "heading")
+    image_bonus = sum(50 for block in blocks if block.kind == "image")
+    title_penalty = 2_000 if title and title.strip().isdigit() else 0
+    return text_size + structure_bonus + image_bonus - title_penalty
+
+
+def select_best_variant(variants: dict[str, str], source_url: str) -> tuple[str | None, list, str]:
+    candidates = []
+    for name, xml in variants.items():
+        title, blocks = blocks_from_xml(xml, source_url)
+        candidates.append((extraction_score(title, blocks), title, blocks, name))
+    _, title, blocks, name = max(candidates, key=lambda item: item[0])
+    return title, blocks, name
+
+
+def extraction_is_weak(title: str | None, blocks: list) -> bool:
+    return (
+        len(blocks) < 10
+        or sum(len(block.text) for block in blocks) < 2_000
+        or bool(title and title.strip().isdigit())
+    )
+
+
+def load_corpus(path: Path) -> list[dict[str, str]]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return list(payload["sources"])
+
+
+def load_run_document(run_dir: Path) -> SpikeDocument:
+    payload = json.loads((run_dir / "document.spike.json").read_text(encoding="utf-8"))
+    return SpikeDocument.from_dict(payload)
+
+
+def load_run_ocr(run_dir: Path) -> dict[str, list[dict]]:
+    results: dict[str, list[dict]] = {}
+    for path in sorted((run_dir / "ocr").glob("block-*.json")):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        results[payload["block_id"]] = list(payload["lines"])
+    return results
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="dense-reader")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    html_parser = subparsers.add_parser("ingest-html", help="Capture and extract one HTML source")
+    html_parser.add_argument("--url", required=True)
+    html_parser.add_argument("--slug", required=True)
+    html_parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
+
+    pdf_parser = subparsers.add_parser("ingest-pdf", help="Capture and extract one PDF source")
+    pdf_parser.add_argument("--url", required=True)
+    pdf_parser.add_argument("--slug", required=True)
+    pdf_parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
+
+    corpus_parser = subparsers.add_parser("ingest-web-corpus", help="Run all HTML corpus entries")
+    corpus_parser.add_argument("--corpus", type=Path, default=Path("corpus/sources.json"))
+    corpus_parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
+
+    ocr_parser = subparsers.add_parser("ocr-images", help="OCR image blocks in an existing run")
+    ocr_parser.add_argument("--run-dir", type=Path, required=True)
+
+    speech_parser = subparsers.add_parser(
+        "synthesize-sapi", help="Generate free sentence-level WAV files with Windows SAPI"
+    )
+    speech_parser.add_argument("--run-dir", type=Path, required=True)
+    speech_parser.add_argument("--voice")
+    speech_parser.add_argument("--rate", type=int, default=0)
+    speech_parser.add_argument("--limit", type=int)
+    speech_parser.add_argument("--force", action="store_true")
+
+    compare_parser = subparsers.add_parser(
+        "compare-runs", help="Compare the extracted structure of two existing runs"
+    )
+    compare_parser.add_argument("--reference-run", type=Path, required=True)
+    compare_parser.add_argument("--candidate-run", type=Path, required=True)
+    compare_parser.add_argument("--output-dir", type=Path, required=True)
+
+    audit_parser = subparsers.add_parser(
+        "audit-run", help="Audit provenance, lossless segmentation, and suspicious narration units"
+    )
+    audit_parser.add_argument("--run-dir", type=Path, required=True)
+
+    resegment_parser = subparsers.add_parser(
+        "resegment-run", help="Regenerate narration units from preserved blocks without refetching"
+    )
+    resegment_parser.add_argument("--run-dir", type=Path, required=True)
+
+    reprocess_pdf_parser = subparsers.add_parser(
+        "reprocess-pdf-run", help="Reprocess a preserved PDF source without refetching it"
+    )
+    reprocess_pdf_parser.add_argument("--run-dir", type=Path, required=True)
+
+    sample_parser = subparsers.add_parser(
+        "build-listening-sample", help="Build a provider-neutral speech comparison sample"
+    )
+    sample_parser.add_argument(
+        "--config", type=Path, default=Path("corpus/listening-sample.json")
+    )
+    sample_parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    sample_parser.add_argument(
+        "--output-dir", type=Path, default=Path("runs/listening-sample")
+    )
+
+    polly_parser = subparsers.add_parser(
+        "synthesize-polly-sample",
+        help="Plan or execute the budget-capped Amazon Polly listening sample",
+    )
+    polly_parser.add_argument(
+        "--sample", type=Path, default=Path("runs/listening-sample/sample.json")
+    )
+    polly_parser.add_argument(
+        "--output-dir", type=Path, default=Path("runs/listening-sample/polly-joanna")
+    )
+    polly_parser.add_argument("--profile", default="codex-bootstrap")
+    polly_parser.add_argument("--region", default="us-west-2")
+    polly_parser.add_argument("--voice", default="Joanna")
+    polly_parser.add_argument("--include-speech-marks", action="store_true")
+    polly_parser.add_argument("--max-cost-usd", type=float, required=True)
+    polly_parser.add_argument(
+        "--price-per-million-usd",
+        type=float,
+        default=DEFAULT_NEURAL_PRICE_PER_MILLION_USD,
+    )
+    polly_parser.add_argument("--execute", action="store_true")
+
+    comparison_parser = subparsers.add_parser(
+        "build-listening-comparison",
+        help="Build a side-by-side local and Polly listening page",
+    )
+    comparison_parser.add_argument(
+        "--sample", type=Path, default=Path("runs/listening-sample/sample.json")
+    )
+    comparison_parser.add_argument(
+        "--polly-manifest",
+        type=Path,
+        default=Path("runs/listening-sample/polly-joanna/manifest.json"),
+    )
+    comparison_parser.add_argument(
+        "--output", type=Path, default=Path("runs/listening-sample/comparison.html")
+    )
+
+    preparation_parser = subparsers.add_parser(
+        "prepare-narration-sample",
+        help="Build a provider-neutral narration preparation review without generating audio",
+    )
+    preparation_parser.add_argument(
+        "--sample", type=Path, default=Path("runs/listening-sample/sample.json")
+    )
+    preparation_parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    preparation_parser.add_argument(
+        "--output-dir", type=Path, default=Path("runs/narration-preparation")
+    )
+    preparation_parser.add_argument(
+        "--citation-mode", choices=["inline", "announce", "defer"], default="defer"
+    )
+    preparation_parser.add_argument(
+        "--quote-mode", choices=["semantic", "explicit"], default="semantic"
+    )
+
+    narration_comparison_parser = subparsers.add_parser(
+        "build-narration-comparison",
+        help="Build an original-versus-prepared Polly listening page",
+    )
+    narration_comparison_parser.add_argument(
+        "--sample", type=Path, default=Path("runs/narration-preparation/changed-sample.json")
+    )
+    narration_comparison_parser.add_argument(
+        "--original-manifest",
+        type=Path,
+        default=Path("runs/listening-sample/polly-joanna/manifest.json"),
+    )
+    narration_comparison_parser.add_argument(
+        "--revised-manifest",
+        type=Path,
+        default=Path("runs/narration-preparation/polly-joanna/manifest.json"),
+    )
+    narration_comparison_parser.add_argument(
+        "--output", type=Path, default=Path("runs/narration-preparation/comparison.html")
+    )
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    if args.command == "ingest-html":
+        output = ingest_html(args.url, args.slug, args.runs_dir)
+        print(output)
+        return
+
+    if args.command == "ingest-web-corpus":
+        for source in load_corpus(args.corpus):
+            if source["kind"] not in {"html", "html_reference"}:
+                continue
+            output = ingest_html(source["url"], source["slug"], args.runs_dir)
+            print(output)
+        return
+
+    if args.command == "ingest-pdf":
+        output = ingest_pdf(args.url, args.slug, args.runs_dir)
+        print(output)
+        return
+
+    if args.command == "ocr-images":
+        document = load_run_document(args.run_dir)
+        results = ocr_document_images(document, args.run_dir)
+        print(f"{len(results)} images processed")
+        return
+
+    if args.command == "synthesize-sapi":
+        document = load_run_document(args.run_dir)
+        manifest = synthesize_sapi(
+            document,
+            args.run_dir,
+            voice=args.voice,
+            rate=args.rate,
+            limit=args.limit,
+            force=args.force,
+        )
+        print(
+            f"{manifest['unit_count']} files, "
+            f"{manifest['total_duration_seconds']:.1f} seconds, "
+            f"voice={manifest['engine']['voice_name']}"
+        )
+        return
+
+    if args.command == "compare-runs":
+        comparison = compare_documents(
+            load_run_document(args.reference_run),
+            load_run_document(args.candidate_run),
+        )
+        write_comparison(comparison, args.output_dir)
+        print(args.output_dir)
+        return
+
+    if args.command == "audit-run":
+        audit = audit_document(load_run_document(args.run_dir))
+        write_audit(audit, args.run_dir / "audit")
+        print(f"{sum(audit['issue_counts'].values())} review items")
+        return
+
+    if args.command == "resegment-run":
+        document = load_run_document(args.run_dir)
+        document.narration_units = segment_blocks(
+            document.blocks,
+            image_ocr=load_run_ocr(args.run_dir),
+        )
+        write_document(document, args.run_dir)
+        print(f"{len(document.narration_units)} narration units")
+        return
+
+    if args.command == "reprocess-pdf-run":
+        previous = load_run_document(args.run_dir)
+        docling_document = convert_pdf(
+            args.run_dir / "source" / "source.pdf",
+            args.run_dir / "extraction-docling",
+        )
+        write_pdf_summary(
+            docling_document,
+            args.run_dir / "extraction-docling" / "summary.json",
+        )
+        title, blocks = blocks_from_docling(
+            docling_document,
+            previous.resolved_url,
+            image_dir=args.run_dir / "images",
+        )
+        document = SpikeDocument(
+            slug=previous.slug,
+            source_url=previous.source_url,
+            resolved_url=previous.resolved_url,
+            title=title,
+            blocks=blocks,
+            narration_units=segment_blocks(blocks),
+            warnings=["PDF converted with Docling research adapter"],
+        )
+        write_document(document, args.run_dir)
+        print(f"{len(blocks)} blocks; {sum(block.kind == 'image' for block in blocks)} figures")
+        return
+
+    if args.command == "build-listening-sample":
+        sample = build_listening_sample(args.config, args.runs_dir, args.output_dir)
+        print(
+            f"{sample['item_count']} units; "
+            f"{sample['billed_character_count_per_synthesis_pass']} characters; "
+            f"{sample['local_duration_seconds']:.1f} local seconds"
+        )
+        return
+
+    if args.command == "synthesize-polly-sample":
+        sample = json.loads(args.sample.read_text(encoding="utf-8"))
+        estimated_cost = estimate_polly_cost(
+            sample["billed_character_count_per_synthesis_pass"],
+            include_speech_marks=args.include_speech_marks,
+            price_per_million_usd=args.price_per_million_usd,
+        )
+        if estimated_cost > args.max_cost_usd:
+            raise SystemExit(
+                f"Refusing plan: ${estimated_cost:.6f} exceeds ${args.max_cost_usd:.6f} cap"
+            )
+        if not args.execute:
+            print(
+                f"dry run: {sample['item_count']} units; "
+                f"{sample['billed_character_count_per_synthesis_pass']} characters/pass; "
+                f"worst-case ${estimated_cost:.6f}; add --execute to call Polly"
+            )
+            return
+        session = boto3.Session(profile_name=args.profile, region_name=args.region)
+        manifest = synthesize_polly_sample(
+            sample,
+            args.output_dir,
+            client=session.client("polly"),
+            region=args.region,
+            voice=args.voice,
+            include_speech_marks=args.include_speech_marks,
+            max_cost_usd=args.max_cost_usd,
+            price_per_million_usd=args.price_per_million_usd,
+        )
+        print(
+            f"{manifest['item_count']} units; "
+            f"{manifest['requested_passes_this_run']} requests; "
+            f"estimated this run ${manifest['estimated_cost_this_run_usd']:.6f}"
+        )
+        return
+
+    if args.command == "build-listening-comparison":
+        sample = json.loads(args.sample.read_text(encoding="utf-8"))
+        polly_manifest = json.loads(args.polly_manifest.read_text(encoding="utf-8"))
+        write_listening_comparison(sample, polly_manifest, args.output)
+        print(args.output)
+        return
+
+    if args.command == "prepare-narration-sample":
+        prepared = build_narration_review(
+            args.sample,
+            args.runs_dir,
+            args.output_dir,
+            policy=NarrationPolicy(
+                citation_mode=args.citation_mode,
+                quote_mode=args.quote_mode,
+            ),
+        )
+        changed = sum(
+            item["input_spoken_text"] != item["spoken_text"] for item in prepared["items"]
+        )
+        print(
+            f"{prepared['item_count']} items; {changed} changed; "
+            f"{prepared['billed_character_count_per_synthesis_pass']} characters/pass; no audio generated"
+        )
+        return
+
+    if args.command == "build-narration-comparison":
+        write_narration_comparison(
+            json.loads(args.sample.read_text(encoding="utf-8")),
+            json.loads(args.original_manifest.read_text(encoding="utf-8")),
+            json.loads(args.revised_manifest.read_text(encoding="utf-8")),
+            args.output,
+        )
+        print(args.output)
+        return
+
+    raise AssertionError(f"Unhandled command: {args.command}")
+
+
+if __name__ == "__main__":
+    main()

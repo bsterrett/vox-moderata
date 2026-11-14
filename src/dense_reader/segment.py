@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+import re
+
+import pysbd
+
+from .models import Block, NarrationUnit, SourceRef
+from .ocr_layout import looks_like_table, prose_chunks
+
+
+PROSE_KINDS = {"paragraph", "quote", "list_item"}
+SUFFIX_ONLY = re.compile(r"^(?:[.?!,;:'\"”’]+|\[\d+\]|↩︎)$")
+RAW_URL = re.compile(r"https?://[^\s)\]}]+")
+FOOTNOTE_LABEL = re.compile(r"^\s*(\d+)\b")
+
+
+def segment_blocks(
+    blocks: list[Block],
+    *,
+    language: str = "en",
+    image_ocr: dict[str, list[dict]] | None = None,
+) -> list[NarrationUnit]:
+    segmenter = pysbd.Segmenter(language=language, clean=False, char_span=True)
+    units: list[NarrationUnit] = []
+    image_ocr = image_ocr or {}
+
+    for block in blocks:
+        if _is_footnote_body(block):
+            label_match = FOOTNOTE_LABEL.match(block.text)
+            block.source.attributes.update(
+                {
+                    "narration_disposition": "on_demand",
+                    "reference_kind": "footnote",
+                    "reference_label": label_match.group(1) if label_match else None,
+                }
+            )
+            continue
+        if block.kind == "heading":
+            pieces = [(block.text, 0, len(block.text))]
+            unit_kind = "heading"
+        elif block.kind in PROSE_KINDS:
+            pieces = _sentence_spans(block.text, segmenter)
+            unit_kind = "sentence"
+        elif block.kind == "image":
+            ocr_lines = image_ocr.get(block.id, [])
+            if not ocr_lines:
+                continue
+            _append_image_units(units, block, ocr_lines, segmenter)
+            continue
+        else:
+            pieces = [(block.text, 0, len(block.text))] if block.text else []
+            unit_kind = "placeholder"
+
+        for piece_index, (piece, start, end) in enumerate(pieces):
+            order = len(units)
+            spoken_text, warnings = _spoken_text(piece)
+            semantic_attributes: dict[str, object] = {"block_kind": block.kind}
+            if block.kind == "quote":
+                semantic_attributes.update(
+                    {
+                        "quotation_scope": "block",
+                        "quotation_start": piece_index == 0,
+                        "quotation_end": piece_index == len(pieces) - 1,
+                    }
+                )
+            units.append(
+                NarrationUnit(
+                    id=f"unit-{order:05d}",
+                    order=order,
+                    kind=unit_kind,
+                    text=piece,
+                    spoken_text=spoken_text,
+                    block_id=block.id,
+                    source=_source_span(block.source, start, end, semantic_attributes),
+                    warnings=warnings,
+                )
+            )
+    return units
+
+
+def _is_footnote_body(block: Block) -> bool:
+    if block.kind != "list_item":
+        return False
+    for link in block.source.attributes.get("links", []):
+        text = str(link.get("text") or "")
+        url = str(link.get("url") or "").casefold()
+        if "↩" in text and "#fnref:" in url:
+            return True
+    return False
+
+
+def _sentence_spans(text: str, segmenter: pysbd.Segmenter) -> list[tuple[str, int, int]]:
+    pieces: list[tuple[str, int, int]] = []
+    for span in segmenter.segment(text):
+        if not span.sent.strip():
+            continue
+        if pieces and SUFFIX_ONLY.fullmatch(span.sent.strip()):
+            previous_text, previous_start, _ = pieces[-1]
+            pieces[-1] = (previous_text + span.sent, previous_start, span.end)
+        else:
+            pieces.append((span.sent, span.start, span.end))
+    return pieces
+
+
+def _spoken_text(source_text: str) -> tuple[str, list[str]]:
+    spoken = source_text.strip()
+    warnings: list[str] = []
+    if "↩︎" in spoken:
+        spoken = spoken.replace("↩︎", "").rstrip()
+        warnings.append("footnote navigation backlink retained in source text but omitted from speech")
+    if RAW_URL.search(spoken):
+        def replace_url(match: re.Match[str]) -> str:
+            url = match.group(0)
+            trailing = ""
+            while url and url[-1] in ".,;:":
+                trailing = url[-1] + trailing
+                url = url[:-1]
+            return "link available" + trailing
+
+        spoken = RAW_URL.sub(replace_url, spoken)
+        warnings.append("raw URL retained in source text but replaced with a link cue in speech")
+    return spoken, warnings
+
+
+def _source_span(
+    source: SourceRef,
+    start: int,
+    end: int,
+    extra_attributes: dict[str, object] | None = None,
+) -> SourceRef:
+    return SourceRef(
+        source_kind=source.source_kind,
+        source_url=source.source_url,
+        locator=source.locator,
+        attributes={
+            **source.attributes,
+            "character_start": start,
+            "character_end": end,
+            **(extra_attributes or {}),
+        },
+    )
+
+
+def _append_image_units(
+    units: list[NarrationUnit],
+    block: Block,
+    ocr_lines: list[dict],
+    segmenter: pysbd.Segmenter,
+) -> None:
+    generated_source = SourceRef(
+        source_kind="generated",
+        source_url=block.source.source_url,
+        locator=block.source.locator,
+        attributes={"reason": "announce transition into or out of image-derived text", "block_id": block.id},
+    )
+    _append_unit(
+        units,
+        kind="image_transition",
+        text="The article now shows a screenshot. It reads:",
+        block=block,
+        source=generated_source,
+    )
+
+    scores = [float(line["confidence"]) for line in ocr_lines if line.get("confidence") is not None]
+    ocr_source = SourceRef(
+        source_kind="image_ocr",
+        source_url=block.source.source_url,
+        locator=block.source.locator,
+        attributes={
+            **block.source.attributes,
+            "mean_confidence": sum(scores) / len(scores) if scores else None,
+            "line_count": len(ocr_lines),
+        },
+    )
+    if looks_like_table(ocr_lines):
+        _append_unit(
+            units,
+            kind="placeholder",
+            text="A dense table is available for inspection.",
+            block=block,
+            source=SourceRef(
+                source_kind="generated",
+                source_url=block.source.source_url,
+                locator=block.source.locator,
+                attributes={
+                    **block.source.attributes,
+                    "reason": "OCR layout contains repeated tabular columns",
+                    "narration_disposition": "inspect",
+                    "pause_after_seconds": 2.0,
+                    "ocr_line_count": len(ocr_lines),
+                },
+            ),
+            warnings=[
+                "OCR appears tabular; cells remain visible in the source image and are not narrated literally"
+            ],
+        )
+    else:
+        for chunk in prose_chunks(ocr_lines):
+            chunk_source = SourceRef(
+                source_kind=ocr_source.source_kind,
+                source_url=ocr_source.source_url,
+                locator=ocr_source.locator,
+                attributes={
+                    **ocr_source.attributes,
+                    "ocr_line_indices": chunk.line_indices,
+                    "ocr_line_texts": chunk.line_texts,
+                },
+            )
+            for piece, start, end in _sentence_spans(chunk.text, segmenter):
+                spoken_text, transformation_warnings = _spoken_text(piece)
+                _append_unit(
+                    units,
+                    kind="image_text",
+                    text=piece,
+                    spoken_text=spoken_text,
+                    block=block,
+                    source=_source_span(chunk_source, start, end),
+                    warnings=[
+                        "text derived from OCR; verify against the source image",
+                        *transformation_warnings,
+                    ],
+                )
+
+    _append_unit(
+        units,
+        kind="image_transition",
+        text="Returning to the article.",
+        block=block,
+        source=generated_source,
+    )
+
+
+def _append_unit(
+    units: list[NarrationUnit],
+    *,
+    kind: str,
+    text: str,
+    spoken_text: str | None = None,
+    block: Block,
+    source: SourceRef,
+    warnings: list[str] | None = None,
+) -> None:
+    order = len(units)
+    units.append(
+        NarrationUnit(
+            id=f"unit-{order:05d}",
+            order=order,
+            kind=kind,
+            text=text,
+            spoken_text=spoken_text if spoken_text is not None else text,
+            block_id=block.id,
+            source=source,
+            warnings=warnings or [],
+        )
+    )
