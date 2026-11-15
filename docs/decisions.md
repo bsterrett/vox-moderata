@@ -1,7 +1,9 @@
 # Decision log
 
 Record durable product and technical decisions here. Each entry should include
-the date, decision, reasons, alternatives considered, and consequences.
+the date, decision, reasons, alternatives considered (write “none seriously
+considered” when that is true), and consequences. When a later decision replaces
+or narrows an entry, say so in the older entry and name the newer one.
 
 ## Established
 
@@ -102,6 +104,10 @@ version control, and adoption decisions will be recorded separately after the
 acceptance corpus has been inspected. Mozilla Readability, GROBID, and a second
 OCR engine remain comparison candidates rather than initial dependencies.
 
+Alternatives considered: Mozilla Readability, GROBID, PaddleOCR, Google Cloud
+Vision, and spaCy, compared in
+[`research/2026-11-13-pipeline-options.md`](research/2026-11-13-pipeline-options.md).
+
 ### 2026-11-13 — Use a disposable spike document format
 
 The experiment may serialize ordered blocks and narration units as JSON so its
@@ -152,6 +158,9 @@ import, performance, or another core behavior. Before choosing a web framework o
 AWS hosting architecture, the next deployed spike should test these constraints
 directly and keep infrastructure replaceable.
 
+Alternatives considered: a native Android app first, as the 2026-10-08
+Android-primary entry had implied.
+
 Persisted reading position across phone and computer is a desired capability of
 the hosted experience. This establishes the product behavior, not an identity,
 database, synchronization, or conflict-resolution design.
@@ -169,6 +178,10 @@ deployment. This decision prioritizes prototype effort; it does not adopt AWS or
 Joanna as the production provider, and paid synthesis remains budget-capped and
 cached.
 
+Alternatives considered: Microsoft Zira as the only voice; Google Chirp 3 HD
+`Aoede`, authorized but deferred until a second paid engine looks necessary; Azure
+Speech, researched but not tested.
+
 ### 2026-11-14 — Prepare narration independently from speech providers
 
 Narration preparation is separated into three replaceable layers: deterministic
@@ -183,7 +196,8 @@ confirmed multiplier range or a numeric marker whose source link proves it is a
 footnote. Ambiguous notation remains unchanged and visible. OCR layout must use
 preserved line geometry rather than flattening all detected lines before sentence
 segmentation. Dense tables may be routed to inspection without attempting an
-unapproved generated summary.
+unapproved generated summary. (Narrowed by “Allow labelled AI-generated narration
+aids” below: a labelled description may now accompany the announcement.)
 
 Quiet citation/footnote handling is selected below. The semantic-quotation
 setting remains provisional because no audible quotation style has been chosen.
@@ -203,11 +217,65 @@ Dense tables should receive a short announcement, followed by a provisional
 two-second pause in continuous mode, and then playback should continue. During
 the pause, the ordinary play/pause control cancels automatic continuation so the
 reader can inspect the visible table. The duration is intentionally tunable and
-does not belong to a speech provider.
+does not belong to a speech provider. (The eyes-free decision below makes two
+seconds likely too short; the behavior is listed as open.)
+
+Alternatives considered: reading citations inline, announcing them briefly
+(“citation available”), and reading footnotes at the end of the containing
+sentence with a short cue; see
+[`research/2026-11-14-narration-preparation.md`](research/2026-11-14-narration-preparation.md).
+
+### 2026-11-14 — Build for one English-speaking reader, eyes-free first
+
+The only audience is the project owner. The app may be shared later if it
+reaches a level of polish the owner is happy with, but no work is done for other
+users until then. English is the only supported language for the foreseeable
+future. Listening is primarily eyes-free, with the phone locked or in a pocket;
+the screen is for optional inspection.
+
+Reasons: the owner is the only reader the project has to serve, and designing
+for others now would add account, cost, and copyright work without evidence that
+it is needed.
+
+Alternatives considered: building for a general audience from the start
+(deferred until the app is worth sharing); eyes-on, read-along listening as the
+primary mode (kept as a secondary mode).
+
+Consequences: identity and synchronization only need to serve one person's
+devices, and multi-user accounts, billing, onboarding, and redistribution are out
+of scope. English-only components are acceptable. Inspection content must not be
+a dead end when the phone is pocketed: an announcement has to leave time to take
+the phone out and look. The north star, unmeasured for now, is that listening to
+a document yields as much useful understanding as reading it.
+
+### 2026-11-14 — Allow labelled AI-generated narration aids
+
+AI systems, including large language models, may help prepare narration: for
+example, describing what a table contains when announcing it, rendering notation
+or markup in speakable form, or deciding whether markup should be narrated at
+all. Their output must be labelled as generated, traceable to the source it
+describes, and offered alongside the original. It never replaces source text or
+stands in for the reader's own inspection of a table or figure. This work belongs
+to the narration-policy layer of narration preparation.
+
+Reasons: literal speech of tables, notation, and markup is often awkward or
+misleading, and a short interpretation can help the reader decide whether to
+look. The earlier product-brief wording, “should not be silently rewritten by an
+AI system”, was ambiguous; the operative word is “silently”.
+
+Alternatives considered: rule-based preparation only, which leaves tables as bare
+announcements; replacing difficult content with generated summaries, rejected
+because a summary would substitute for the reader's own understanding.
+
+Consequences: generated aids need a generated source kind or annotation, a cache
+identity that includes the model and prompt, and the same visible review as other
+transformations. The model, when it runs, and how its output is reviewed remain
+open.
 
 ## Open
 
-- Product name
+- Product name (the GitHub repository is named `vox-moderata`; whether that is
+  the product name is undecided)
 - Implementation language and framework for the local pipeline
 - Extraction, OCR, and speech providers
 - Whether and when Polly Joanna warrants comparison with a second cloud voice
@@ -219,3 +287,11 @@ does not belong to a speech provider.
   “quote/end quote” cues
 - Detailed narration policies for equations, code, and figure references
 - When deferred annotation and comprehension features should be reconsidered
+- Whether audio is generated for a whole document in advance or just ahead of
+  the reading position, and whether there is a per-document cost ceiling
+- Eyes-free handling of inspection content: how long the table pause lasts or
+  whether playback waits, and what the announcement says
+- Which AI model produces narration aids, when it runs, and how its output is
+  reviewed
+- Whether blocks and prepared narration share one disposition field (see
+  [`glossary.md`](glossary.md))

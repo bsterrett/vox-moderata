@@ -18,12 +18,33 @@ Success is not simply finishing more audio. The product should reduce the effort
 needed to stop, think, revisit a meaningful unit, inspect supporting material,
 and resume in context.
 
+## Audience and scope
+
+For now the only audience is the project owner: one English-speaking reader on
+their own Android phone and computer. The app may be shared later if it becomes
+polished enough, but nothing is built for other users yet.
+
+- **Eyes-free first.** The main situation is listening with the phone locked or in
+  a pocket. The screen is for optional inspection: the reader should be able to
+  take the phone out to look at a table, figure, or equation, then carry on.
+- **English only** for the foreseeable future.
+- **Not goals for now:** accounts for other people, sharing or redistributing
+  documents or audio, languages other than English, and work whose only purpose
+  is serving other users, such as billing, multi-tenant hosting, or onboarding.
+
+### North star
+
+Listening to a document should yield as much useful understanding as reading it.
+This is a direction rather than a measured target; no effort goes into measuring
+it yet.
+
 ## Terminology
 
 For text and PDF sources, the first pipeline stage is **content extraction and
 structuring**, not transcription. Transcription would be needed later for audio
 or video sources. Keeping those concerns separate will make quality failures
-easier to diagnose.
+easier to diagnose. [`docs/glossary.md`](glossary.md) defines the terms shared by
+the docs and code.
 
 ## Core experience hypothesis
 
@@ -79,7 +100,9 @@ two milestones across the acceptance corpus, including source-linked sentence
 audio, both progression modes, screenshot OCR, inline figures and links, PDF
 figure/table crops, and saved browser progress. This is evidence for product
 testing, not adoption of its Python, parser, OCR, speech, player, or data-model
-choices.
+choices. By 2026-11-14 Polly Joanna had become the lead prototype voice, and
+narration preparation had been tried on a 20-item listening sample; see the
+decision log.
 
 ### Milestone 3 — Hosted mobile web experience
 
@@ -102,12 +125,16 @@ or another core part of the comprehension experience.
 - **Fast control:** common actions should take one deliberate input.
 - **Stable position:** playback and the visible document must never disagree
   about the active unit.
-- **Source fidelity:** quoted text and scientific notation should not be silently
-  rewritten by an AI system.
+- **Source fidelity:** source text is never silently altered. AI-generated
+  material, such as a description of a table, a spoken rendering of notation, or
+  a decision to skip markup, is allowed when it is labelled as generated, traceable
+  to the source it describes, and offered alongside the original rather than in
+  place of the reader's own inspection.
 - **Recoverability:** interruption, sleep, a phone call, or app termination should
   not lose the reader's place.
 - **Accessibility:** controls, focus order, contrast, type size, and spoken labels
-  should work for a wide range of readers.
+  should work eyes-free and one-handed for the primary reader, which also keeps
+  the app usable by others if it is shared later.
 - **Privacy:** the app should disclose when document content leaves the device and
   should avoid retaining content on third-party services unnecessarily.
 - **Inspectability:** every narrated unit should be traceable to body text,
@@ -128,14 +155,19 @@ plan. It has three separate responsibilities:
 
 Every changed or omitted span must remain anchored in the visible source. Dense
 tables and complex notation may change the activity from listening to inspection
-rather than being flattened into misleading speech. Audio cache identity must
+rather than being flattened into misleading speech. A labelled AI-generated
+description may accompany that announcement, but it supplements the table or
+notation instead of standing in for it. Large language models are expected to
+help here, within the narration-policy layer. Audio cache identity must
 include the final prepared request and relevant preparation/policy version so a
 change regenerates only affected units.
 
 The current reference policy keeps bibliography citations and footnotes quiet in
 speech but accessible on demand from the source. A dense table is announced and
 then receives a provisional two-second, user-interruptible pause before continuous
-playback resumes. Quotation boundaries are preserved semantically, but the
+playback resumes. Because listening is eyes-free first, the pause has to leave time
+to take out the phone and look; two seconds is probably too short, and the
+behavior remains open. Quotation boundaries are preserved semantically, but the
 audible quotation style remains open.
 
 ## Risks to test early
@@ -155,12 +187,18 @@ audible quotation style remains open.
   precision with which playback position can be synchronized to text.
 - Source access and storage may have copyright or publisher-terms implications;
   the product should import material the reader is authorized to access rather
-  than act as a redistribution service.
+  than act as a redistribution service. With a single reader this mainly governs
+  what is cached; sharing the app later would need a deliberate answer.
 
 ## Current scope choices
 
+- One English-speaking reader, eyes-free first; see Audience and scope.
 - Public webpages and PDF-form papers are the initial inputs; arXiv will be a
   common source. Authenticated pages and scanned PDFs are not initial promises.
+- Labelled AI-generated aids, such as table descriptions, notation renderings, and
+  decisions about skipping markup, are permitted under the source-fidelity rule.
+- Whether audio is generated for a whole document in advance or just ahead of the
+  reading position is open, as is any per-document cost ceiling.
 - Both continuous and stop-after-sentence playback are required, with switching
   available within a document.
 - Cloud extraction, OCR, and speech services are permitted. Privacy, offline

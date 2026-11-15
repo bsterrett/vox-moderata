@@ -6,6 +6,10 @@ Build a mobile-first web reading companion for dense documents. It should combin
 speech with user-controlled pacing, structure-aware navigation, and immediate
 access to the text, figures, and links that support understanding.
 
+The audience is a single English-speaking reader, the project owner, listening
+eyes-free first. Do not build for other users until the decision log says so; see
+`docs/product-brief.md` for the scope and non-goals.
+
 ## Current phase
 
 This project is in product discovery. Do not commit the project to a framework,
@@ -39,6 +43,13 @@ decision is recorded in `docs/decisions.md`.
   expanding the ingestion formats.
 - Update the product brief and decision log when implementation changes their
   assumptions.
+- When a decision replaces or narrows an earlier policy, search `README.md`,
+  `AGENTS.md`, and `docs/` for the old wording and update every occurrence in the
+  same change, and note the change in the older decision-log entry. Dated notes
+  under `docs/research/` are historical records: leave them as written unless a
+  short note is needed to keep them from misleading.
+- Use the terms defined in `docs/glossary.md`, and add a term there when code or
+  docs introduce a new concept.
 - Commit and push coherent milestone work to the configured project remote as a
   routine part of implementation. Ask before publishing only when intent or
   scope is unclear, a problem is detected, or the change warrants additional
