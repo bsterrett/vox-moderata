@@ -2,8 +2,9 @@
 
 The separate [builder-role design](aws-builder-role.md) and
 [CloudShell setup](aws-builder-setup.md) cover provisioning the first hosted
-application and publishing locally prepared documents. The new role has not yet
-been created; it does not rename or broaden the Polly test role below.
+application and publishing locally prepared documents. The builder role has been
+created and local assumption verified. It does not rename or broaden the Polly
+test role below; hosted infrastructure remains unprovisioned.
 
 ## Current state
 

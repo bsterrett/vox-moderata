@@ -326,9 +326,31 @@ immediately (withdrawn by the owner); account-wide service creation/tagging gran
 (not selected). The [setup guide](aws-builder-setup.md) and
 [IAM-only script](../tools/create_aws_builder_roles.py) implement this scope.
 
-Consequences: no hosting or speech spending is triggered by role setup. Actual
-AWS policy validation, creation, and local AssumeRole verification remain pending
-the administrator run. The existing Polly role and its permissions are preserved.
+Consequences: no hosting or speech spending is triggered by role setup. The
+administrator run and local verification were subsequently completed as recorded
+below. The existing Polly role and its permissions are preserved.
+
+### 2026-11-14 — Activate and verify local builder access
+
+Use the `dense-reader-builder` AWS profile for local agent work requiring the
+new builder permissions. The owner completed the IAM-only setup in CloudShell:
+all three roles were configured, IAM Access Analyzer reported no findings, and
+all 25 identity-policy simulations passed. The profile was appended to the ignored
+project AWS configuration without changing the existing Polly profile or storing
+temporary credentials.
+
+Local checks independently verified direct and profile-based assumption,
+Polly voice lookup in `us-west-2`, and CloudFormation template validation. IAM
+role listing, CloudFront distribution listing, Polly lookup in `us-east-1`, and
+direct assumption of the deployment role were denied as expected.
+
+Reasons: agents need a usable local profile and evidence that the intended access
+and sampled restrictions work. Alternatives: none seriously considered; this is
+verification of the approved roles-only setup.
+
+Consequences: role setup is complete. No hosting or speech was created. Full
+deployment validation and grants for services with generated resource IDs remain
+deferred until hosting is deliberately provisioned.
 
 ## Open
 
@@ -340,8 +362,8 @@ the administrator run. The existing Polly role and its permissions are preserved
 - Exact intermediate document and narration-plan schema
 - Whether local files join URL import before the hosted-web milestone
 - Timing and discoverability details for the provisional control mapping
-- Hosted implementation choices, including the proposed AWS components and
-  the final builder/deployment/runtime policies
+- Hosted implementation choices, remaining generated-ID policy bindings, and
+  end-to-end deployment validation (initial role policies are installed)
 - Per-run deployment/speech allowances and per-document speech ceiling within
   the initial USD 50/month planning target
 - Storage and synchronization mechanisms, including conflict handling

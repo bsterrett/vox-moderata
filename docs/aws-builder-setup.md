@@ -5,9 +5,28 @@ administrator AWS CloudShell session. It is standalone and creates **IAM roles
 and policies only**. The owner explicitly narrowed the request on 2026-11-14 and
 confirmed that the earlier foundation command had not been run.
 
-No roles have been created yet. The local `codex-bootstrap` identity can
-authenticate but cannot perform the IAM reads required by setup. The owner has
-an administrator console/CloudShell sign-in available.
+Setup completed on 2026-11-14. The administrator's CloudShell run reported all
+three roles configured, no IAM Access Analyzer findings, and 25 successful
+identity-policy simulations. The local `dense-reader-builder` profile was then
+configured and its role assumption verified. No hosting resources were created.
+The source identity retains its narrow access; administrator IAM reads are not
+required for routine local assumption.
+
+## Verified local access
+
+- Direct source-profile assumption and assumption through the saved
+  `dense-reader-builder` profile both succeeded.
+- Polly `DescribeVoices` in `us-west-2` and CloudFormation `ValidateTemplate`
+  succeeded. Neither operation creates speech or infrastructure.
+- IAM role listing, CloudFront distribution listing, Polly voice lookup in
+  `us-east-1`, and direct assumption of the deployment role were denied as expected.
+- The builder profile was appended to ignored `.aws/config`, preserving the
+  Polly profile. No temporary credentials were stored or displayed.
+
+Generated-ID service grants remain deferred. These checks establish usable local
+access and sampled restrictions, not complete end-to-end deployment validation.
+Local agents select profile `dense-reader-builder` with `AWS_CONFIG_FILE` pointing
+to this repository's `.aws/config`, as shown in `.env.example`.
 
 ## Exact changes
 
@@ -118,11 +137,10 @@ only roles owned by this script and never changes their trust or other policies.
 Local tests cover the permission boundaries, absence of hosting calls, wrong-account
 and collision handling, partial/unchanged reruns, and rejection of unsafe IDs.
 IAM actions and condition/resource support are checked against AWS's public service
-authorization metadata. AWS policy validation/simulation and actual AssumeRole
-remain pending administrator execution.
+authorization metadata. The administrator reported successful AWS policy
+validation/simulation and creation; local role assumption and the read-only
+checks above were independently verified afterward.
 
-After setup, the local agent appends the generated profile fragment to ignored
-`.aws/config`, verifies assumption and allowed/denied operations, and records the
-result. End-to-end deployment remains a separate verification step when hosting
-is provisioned. A policy simulation is not proof of all service dependencies,
+End-to-end deployment remains a separate verification step when hosting is
+provisioned. A policy simulation is not proof of all service dependencies,
 resource policies, or organization-level restrictions.

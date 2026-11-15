@@ -175,9 +175,9 @@ a hard account spending ceiling; see [AWS Budgets limitations](https://docs.aws.
 
 ## Implementation order and acceptance
 
-1. Run the [IAM-only role setup](aws-builder-setup.md) and verify local access.
-   Record accepted technical choices and execution allowances within the USD 50
-   planning target. Before hosting provision, resolve the administrator binding
+1. The [IAM-only role setup](aws-builder-setup.md) and local access verification
+   are complete. Record accepted technical choices and execution allowances within
+   the USD 50 planning target. Before hosting provision, resolve the administrator binding
    step for services with generated IDs; those grants are initially omitted.
 2. Publish the smallest private player with a synthetic bundle. Test the phone's
    locked-screen reading loop before expanding the interface.

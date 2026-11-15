@@ -38,13 +38,14 @@ with private sign-in and cross-device resume. Local agents should be able to
 provision and change this project's hosting infrastructure using a separate
 builder role. The [first-pass design](docs/first-hosted-version.md) and
 [role specification](docs/aws-builder-role.md) describe the AWS service scope
-and permission boundaries. A tested [IAM-only CloudShell setup](docs/aws-builder-setup.md)
-is ready; no new role or hosting has been deployed yet. Hosting grants that need
-generated resource IDs will be bound separately when those resources exist.
+and permission boundaries. The [IAM-only setup](docs/aws-builder-setup.md) is
+complete, and the local `dense-reader-builder` profile has been verified. No
+hosting resources have been created. Hosting grants needing generated resource
+IDs will be bound separately when those resources exist.
 
 The initial cost target is USD 50/month, treated as a usage-dependent planning
-and alert threshold. Next: complete the administrator bootstrap and verify the
-builder role's actual access. Full-document narration preparation
+and alert threshold. Next: resolve the generated-ID service grants before hosting
+provision. Full-document narration preparation
 and real-phone background/media-control testing remain
 implementation requirements. Unresolved choices are on the
 [decision log's Open list](docs/decisions.md#open).

@@ -6,20 +6,20 @@ as well as publish code and locally prepared documents. Keep
 `DenseReaderPollyTestRole` for the listening experiment. Use profile
 `dense-reader-builder` and one-hour sessions.
 
-Status: IAM-only setup prepared on 2026-11-14; administrator execution is pending.
-The [setup guide](aws-builder-setup.md) lists the exact changes and CloudShell
+Status: IAM-only setup completed on 2026-11-14. The administrator created all three
+roles; local role assumption and sampled allowed/denied operations passed. The
+[setup guide](aws-builder-setup.md) records the results and reproducible CloudShell
 steps. The [standalone script](../tools/create_aws_builder_roles.py) creates only
-the three roles and IAM policies. Its render-only default makes no AWS calls.
-Grants needing generated hosting-resource IDs are deferred. No role exists yet
-as a result of this work.
+roles and IAM policies. Grants needing generated hosting-resource IDs remain
+deferred; no hosting resources were created.
 
 ## Existing access
 
 The local `codex-bootstrap` source profile authenticated successfully with STS.
-AWS denied IAM role inspection and `GetUser` for the source identity. The local
-identity therefore cannot complete the bootstrap's required preflight. This is
-not a claim that a `CreateRole` call was attempted. The owner has confirmed that
-an administrator console/CloudShell session is available.
+AWS denied IAM role inspection and `GetUser` for the source identity, so the owner
+ran setup in an administrator CloudShell session. The source identity can now
+assume the builder role through the saved `dense-reader-builder` profile without
+receiving administrator privileges. The existing Polly profile is preserved.
 
 Use an authenticated administrator session for initial access setup; do not give
 agents administrator credentials. Keep rendered policies and real account/resource
@@ -178,9 +178,11 @@ Use a policy simulator for speech permissions unless a paid smoke test is within
 an explicitly authorized allowance. Record the actual results before claiming
 the role is ready for unattended agents.
 
-No AWS IAM role, grant, policy simulation, synthesis, or hosting deployment has
-been performed. Local tests, template linting, and public IAM action metadata
-checks passed. IAM reads using the local source identity returned AccessDenied.
+The administrator run reported no policy-validation findings and 25 passing
+identity-policy simulations before creating the roles and grant. Local assumption,
+free voice lookup, template validation, and four expected denial cases then
+passed. No synthesis or hosting deployment was performed; provisioning tests
+remain deferred. See [the verification record](aws-builder-setup.md#verified-local-access).
 
 ## Cost and recovery implications
 
