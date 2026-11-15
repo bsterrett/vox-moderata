@@ -1,0 +1,6 @@
+[profile dense-reader-builder]
+role_arn = arn:aws:iam::ACCOUNT_ID:role/DenseReaderBuilderRole
+source_profile = codex-bootstrap
+region = us-west-2
+role_session_name = dense-reader-local-builder
+duration_seconds = 3600

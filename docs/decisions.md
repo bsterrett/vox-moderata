@@ -165,6 +165,10 @@ Persisted reading position across phone and computer is a desired capability of
 the hosted experience. This establishes the product behavior, not an identity,
 database, synchronization, or conflict-resolution design.
 
+Narrowed by the 2026-11-14 first-hosted-slice decision below: that release uses
+locally prepared documents and includes private sign-in and cross-device resume.
+The implementation mechanisms still require a technical adoption decision.
+
 ### 2026-11-14 — Prioritize Polly Joanna for prototype speech and retain Zira locally
 
 Amazon Polly Neural Joanna was preferred over Microsoft Zira in all 14 reviewed
@@ -272,6 +276,32 @@ identity that includes the model and prompt, and the same visible review as othe
 transformations. The model, when it runs, and how its output is reviewed remain
 open.
 
+### 2026-11-14 — Host locally prepared documents with private cross-device resume
+
+The owner selected a first internet-accessible version that plays documents
+prepared on the local computer, with private sign-in and synchronized position
+between phone and computer. Local agents must also be able to provision and
+change this project's hosting infrastructure, rather than being limited to
+publishing code onto administrator-managed infrastructure.
+
+Reasons: this tests the actual phone reading experience while retaining the
+existing local preparation pipeline. It removes cloud ingestion and worker
+infrastructure from the first hosted slice without postponing private access or
+resume between devices.
+
+Alternatives considered: phone URL import with cloud processing; private sign-in
+with device-local position; an agent role limited to code deployment.
+
+Consequences: the previous product-brief sequence deferring authentication,
+private storage, and synchronization is replaced for this slice. A separate
+`DenseReaderBuilderRole` is the proposed AWS role name; the existing Polly test
+role remains unchanged. The [hosted design](first-hosted-version.md) and
+[permission specification](aws-builder-role.md) propose the technical details.
+The owner selected USD 50/month as an initial planning and alert target and
+expects usage-dependent costs, not a fixed bill. Technical adoption, final
+policies, and execution allowances remain to be recorded. No new role, hosting,
+or paid synthesis was created by the design pass.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -282,13 +312,17 @@ open.
 - Exact intermediate document and narration-plan schema
 - Whether local files join URL import before the hosted-web milestone
 - Timing and discoverability details for the provisional control mapping
-- Storage and synchronization model
+- Hosted implementation choices, including the proposed AWS components and
+  the final builder/deployment/runtime policies
+- Per-run deployment/speech allowances and per-document speech ceiling within
+  the initial USD 50/month planning target
+- Storage and synchronization mechanisms, including conflict handling
 - Whether quotations normally use subtle semantic/prosody cues or explicit
   “quote/end quote” cues
 - Detailed narration policies for equations, code, and figure references
 - When deferred annotation and comprehension features should be reconsidered
-- Whether audio is generated for a whole document in advance or just ahead of
-  the reading position, and whether there is a per-document cost ceiling
+- Whether later cloud audio generation works on whole documents or just ahead of
+  the reading position; the first hosted slice uses locally prepared audio
 - Eyes-free handling of inspection content: how long the table pause lasts or
   whether playback waits, and what the announcement says
 - Which AI model produces narration aids, when it runs, and how its output is

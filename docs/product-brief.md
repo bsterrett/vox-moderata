@@ -60,8 +60,8 @@ the docs and code.
    headset controls where the browser and operating system allow.
 7. Opening the app reveals the currently spoken text and nearby figures, links,
    citations, equations, and headings.
-8. Progress is saved so the reader can resume reliably, including on another
-   signed-in device once synchronization is introduced.
+8. Progress is saved so the reader can resume reliably on another signed-in
+   device; synchronization is required in the first hosted slice.
 
 ## Delivery sequence
 
@@ -107,11 +107,19 @@ decision log.
 ### Milestone 3 — Hosted mobile web experience
 
 Deploy the experience as an HTTPS web application that works from the same URL
-on an Android phone and a computer. Test background playback, screen sleep,
-one-handed controls, browser media sessions, lock-screen and headset actions,
-and installability on the user's actual phone. Add private storage, authentication,
-and synchronized reading position only after the single-device reading loop is
-useful enough to retain.
+on an Android phone and a computer. The first hosted slice plays documents and
+audio prepared on the owner's computer and published to a private library;
+phone URL import and cloud processing come later. Include private sign-in and
+synchronized reading position in this first hosted version, as selected on
+2026-11-14. The computer need not remain running after publication.
+
+Test background playback, screen sleep, one-handed controls, browser media
+sessions, lock-screen and headset actions, and installability on the user's
+actual phone. The [first-pass architecture](first-hosted-version.md) proposes AWS
+components, with USD 50/month as the initial usage-dependent planning and alert
+target; technical adoption and deployment remain pending. Local agents must be
+able to provision and change the project's infrastructure through the
+[separate builder role](aws-builder-role.md).
 
 ### Milestone 4 — Native Android fallback
 
@@ -197,8 +205,9 @@ audible quotation style remains open.
   common source. Authenticated pages and scanned PDFs are not initial promises.
 - Labelled AI-generated aids, such as table descriptions, notation renderings, and
   decisions about skipping markup, are permitted under the source-fidelity rule.
-- Whether audio is generated for a whole document in advance or just ahead of the
-  reading position is open, as is any per-document cost ceiling.
+- The first hosted slice publishes audio prepared on the computer. Whether a
+  later cloud pipeline generates whole documents or works ahead of the reading
+  position remains open, as does the per-document cost ceiling.
 - Both continuous and stop-after-sentence playback are required, with switching
   available within a document.
 - Cloud extraction, OCR, and speech services are permitted. Privacy, offline
@@ -212,8 +221,8 @@ audible quotation style remains open.
 - Hosted mobile web is the first deployment target, with desktop access through
   the same application. Native Android is a contingent fallback rather than the
   next planned implementation.
-- Cross-device saved position is a desired experience. Identity, private storage,
-  synchronization, conflict handling, and offline behavior remain open design
-  questions.
+- Private sign-in and cross-device saved position are required in the first
+  hosted version. Their mechanisms and conflict handling remain proposed in the
+  first-pass design; offline document downloads are deferred for this slice.
 - The representative documents and their expected behaviors are maintained in
   `docs/acceptance-corpus.md`.

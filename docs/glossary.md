@@ -82,6 +82,33 @@ should not change without a decision-log entry.
 - **Narration aid:** labelled AI-generated material, such as a table description,
   offered alongside the source and never in place of it (decision 2026-11-14).
 
+## Hosted release and access
+
+- **Hosted bundle:** a versioned, validated set of structured document, narration,
+  audio, figures, and provenance files published from a local run for private
+  playback. Its manifest explicitly lists the allowed objects; it is not a
+  recursive copy of the run directory.
+- **Publication:** uploading and verifying an immutable hosted bundle, then
+  making it discoverable by updating the private library catalog.
+- **Source version:** the identity of the captured source content used by a
+  bundle. A changed source is a different version even when its URL is unchanged.
+- **Narration revision:** the version of preparation and segmentation represented
+  by a bundle; it can change while the source version stays the same.
+- **Progress revision:** a server-issued version used to reject stale position
+  writes from another device. It is separate from the document's versions.
+- **Builder role:** the short-lived AWS identity assumed by local agents to
+  publish artifacts, prepare speech, and request project infrastructure changes.
+- **Deployment role:** the AWS identity CloudFormation assumes to provision and
+  update only the project's allowed infrastructure.
+- **Runtime role:** the AWS identity used by the hosted API for its limited data
+  and logging operations; it cannot deploy infrastructure.
+- **Bootstrap:** the initial administrator setup of roles, permission limits,
+  and prerequisites needed before agents can provision the application.
+
+These hosted concepts are defined by the
+[first-pass design](first-hosted-version.md); implementation details remain
+proposed until recorded as accepted decisions.
+
 ## Extraction attributes worth knowing
 
 - `item_marker`: a list item's bullet, number, or footnote backlink (such as `•`,

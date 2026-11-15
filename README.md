@@ -33,14 +33,18 @@ Recently finished: the Polly-versus-Zira listening comparison, the narration
 preparation sample, and extraction fixes that stop silent text loss and keep
 quotations and footnotes distinct.
 
-Next decision: which spike comes next. The current candidates are:
+The first hosted version will play documents prepared on the owner's computer,
+with private sign-in and cross-device resume. Local agents should be able to
+provision and change this project's hosting infrastructure using a separate
+builder role. The [first-pass design](docs/first-hosted-version.md) and
+[role specification](docs/aws-builder-role.md) describe the proposed AWS services
+and permission boundaries; no new role or hosting has been deployed.
 
-1. Connect narration preparation to the per-document pipeline so whole documents
-   get the prepared speech that the 20-item sample demonstrated.
-2. Deploy a minimal hosted player and test eyes-free use on the phone: background
-   playback, lock-screen and headset controls, and screen sleep.
-
-Questions that shape either choice are on the
+The initial cost target is USD 50/month, treated as a usage-dependent planning
+and alert threshold. Next: accept the technical choices, then materialize and
+validate the infrastructure and IAM policies. Full-document narration preparation
+and real-phone background/media-control testing remain
+implementation requirements. Unresolved choices are on the
 [decision log's Open list](docs/decisions.md#open).
 
 ## Product direction
@@ -66,6 +70,9 @@ See:
   for measured corpus results, known failures, and the paid-test boundary.
 - [`docs/cloud-test-auth.md`](docs/cloud-test-auth.md) for the least-privilege AWS
   handoff and optional later Google Cloud setup.
+- [`docs/first-hosted-version.md`](docs/first-hosted-version.md) and
+  [`docs/aws-builder-role.md`](docs/aws-builder-role.md) for the first hosted
+  release design and local-agent provisioning role.
 
 ## Run the local spike
 

@@ -1,0 +1,13 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TrustOnlyTheLocalSourcePrincipal",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "BOOTSTRAP_PRINCIPAL_ARN"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}

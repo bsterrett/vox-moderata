@@ -1,5 +1,9 @@
 # Cloud speech test authentication
 
+The separate [builder-role design](aws-builder-role.md) covers provisioning the
+first hosted application and publishing locally prepared documents. That role
+has not been created; it does not rename or broaden the Polly test role below.
+
 ## Current state
 
 - A local source AWS profile authenticates successfully.

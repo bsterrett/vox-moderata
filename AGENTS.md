@@ -29,8 +29,10 @@ decision is recorded in `docs/decisions.md`.
 - Deploy as a hosted mobile web experience first, with desktop access through the
   same application. Consider native Android only if browser constraints become
   material in real use.
-- Preserve reading position across devices once identity and synchronization are
-  introduced; the storage and authentication mechanisms remain undecided.
+- Preserve reading position across devices. Private sign-in and cross-device
+  resume are required in the first hosted slice, which plays documents prepared
+  locally; the mechanisms remain undecided. See `docs/first-hosted-version.md`
+  for the proposed architecture.
 - Treat imported documents, reading history, and notes as private user data.
 
 ## Engineering expectations
