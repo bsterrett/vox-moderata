@@ -68,5 +68,7 @@ def test_player_includes_on_demand_references_and_interruptible_table_pause(tmp_
     page = (tmp_path / "player.html").read_text(encoding="utf-8")
     assert '"narration_disposition": "on_demand"' in page
     assert '"pause_after_seconds": 2.0' in page
-    assert "pendingAdvanceTimer" in page
+    # Navigation behavior itself is exercised in tests/test_player_navigation.py.
+    assert "const PlayerNavigation" in page
+    assert "__NAVIGATION_JS__" not in page
     assert "Footnote" in page

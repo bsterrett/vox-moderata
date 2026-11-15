@@ -25,6 +25,19 @@ STRAIGHT_QUOTE = re.compile(r'"([^"\n]+)"')
 ISO_DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\S")
 COMPLEX_NOTATION = re.compile(r"(?:\\\(|\\[A-Za-z]+|\{[^{}]+\}|\^[{\w])")
 
+# Dense-table policy (decision 2026-11-14, “Keep references quiet and use an
+# interruptible table pause”). The segmenter and narration preparation both use
+# these, so the announcement, disposition, and pause are defined only here.
+DENSE_TABLE_ANNOUNCEMENT = "A dense table is available for inspection."
+TABLE_PLACEHOLDER_ANNOUNCEMENT = "Table available for inspection."
+TABLE_PAUSE_SECONDS = 2.0
+TABLE_CONTEXT_KINDS = {"ocr_table", "table", "table_placeholder"}
+
+
+def table_inspection_attributes() -> dict[str, object]:
+    """Source attributes for a unit that announces a table and then pauses for inspection."""
+    return {"narration_disposition": "inspect", "pause_after_seconds": TABLE_PAUSE_SECONDS}
+
 
 @dataclass(frozen=True, slots=True)
 class NarrationPolicy:
@@ -81,13 +94,20 @@ def prepare_unit(
     )
     prepared.annotations.extend(_semantic_annotations(unit.text))
 
-    if context_kind in {"ocr_table", "table", "table_placeholder"}:
+    marked_for_inspection = unit.source.attributes.get("narration_disposition") == "inspect"
+    if context_kind in TABLE_CONTEXT_KINDS or marked_for_inspection:
         prepared.disposition = "inspect"
         prepared.pause_recommended = True
-        prepared.pause_after_seconds = 2.0
-        replacement = "A dense table is available for inspection."
-        if context_kind == "table_placeholder":
-            replacement = "Table available for inspection."
+        prepared.pause_after_seconds = float(
+            unit.source.attributes.get("pause_after_seconds") or TABLE_PAUSE_SECONDS
+        )
+        if marked_for_inspection:
+            # The segmenter already produced the announcement; keep its wording.
+            replacement = prepared.spoken_text
+        elif context_kind == "table_placeholder":
+            replacement = TABLE_PLACEHOLDER_ANNOUNCEMENT
+        else:
+            replacement = DENSE_TABLE_ANNOUNCEMENT
         if prepared.spoken_text != replacement:
             prepared.transformations.append(
                 Transformation(

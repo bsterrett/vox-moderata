@@ -33,10 +33,128 @@ def write_player(document: SpikeDocument, manifest: dict, output_dir: Path) -> N
         "units": manifest["units"],
     }
     title = html.escape(document.title or document.slug)
-    page = PLAYER_TEMPLATE.replace("__TITLE__", title).replace(
-        "__PLAYER_DATA__", _json_for_script(payload)
+    page = (
+        PLAYER_TEMPLATE.replace("__NAVIGATION_JS__", NAVIGATION_JS)
+        .replace("__TITLE__", title)
+        .replace("__PLAYER_DATA__", _json_for_script(payload))
     )
     (output_dir / "player.html").write_text(page, encoding="utf-8")
+
+
+# Pure sentence-navigation state machine shared by the player and its tests.
+# reduce(state, event) returns the next state plus effects for the page to apply;
+# it never touches the DOM, audio, or timers itself.
+#
+# Events: select {index, autoplay}, togglePlay {audioPaused}, replay,
+# next {audioPaused}, previous {now}, modeChanged {mode}, ended {pauseSeconds},
+# advanceDue.
+# Effects: load {index, autoplay}, play, pause, restart, scheduleAdvance {seconds},
+# cancelAdvance, stoppedAtBoundary.
+NAVIGATION_JS = r"""
+const PlayerNavigation = (() => {
+  const DOUBLE_PREVIOUS_MS = 2000;
+  function clampIndex(count, index) {
+    return Math.max(0, Math.min(count - 1, Number.isInteger(index) ? index : 0));
+  }
+  function create(count, options = {}) {
+    return {
+      count,
+      index: clampIndex(count, options.index),
+      mode: options.mode === 'continuous' ? 'continuous' : 'manual',
+      stoppedAtBoundary: false,
+      pendingAdvance: false,
+      lastPreviousAt: -Infinity,
+    };
+  }
+  function cancelPending(state, effects) {
+    if (state.pendingAdvance) {
+      state.pendingAdvance = false;
+      effects.push({ type: 'cancelAdvance' });
+    }
+  }
+  function select(state, index, autoplay, effects) {
+    cancelPending(state, effects);
+    state.index = clampIndex(state.count, index);
+    state.stoppedAtBoundary = false;
+    effects.push({ type: 'load', index: state.index, autoplay });
+  }
+  function restart(state, effects) {
+    cancelPending(state, effects);
+    state.stoppedAtBoundary = false;
+    effects.push({ type: 'restart' });
+  }
+  function reduce(previous, event) {
+    const state = { ...previous };
+    const effects = [];
+    const hasNext = state.index < state.count - 1;
+    switch (event.type) {
+      case 'select':
+        select(state, event.index, Boolean(event.autoplay), effects);
+        break;
+      case 'togglePlay':
+        if (state.pendingAdvance) {
+          // Play/pause during an inspection pause cancels the automatic advance.
+          cancelPending(state, effects);
+          state.stoppedAtBoundary = true;
+          effects.push({ type: 'stoppedAtBoundary' });
+        } else if (!event.audioPaused) {
+          effects.push({ type: 'pause' });
+        } else if (state.stoppedAtBoundary && hasNext) {
+          select(state, state.index + 1, true, effects);
+        } else {
+          effects.push({ type: 'play' });
+        }
+        break;
+      case 'replay':
+        restart(state, effects);
+        break;
+      case 'next':
+        select(state, state.index + 1, !event.audioPaused, effects);
+        break;
+      case 'previous': {
+        const now = Number(event.now);
+        const moveBack = now - state.lastPreviousAt < DOUBLE_PREVIOUS_MS;
+        state.lastPreviousAt = now;
+        if (moveBack) select(state, state.index - 1, true, effects);
+        else restart(state, effects);
+        break;
+      }
+      case 'modeChanged':
+        state.mode = event.mode === 'continuous' ? 'continuous' : 'manual';
+        if (state.pendingAdvance && state.mode !== 'continuous') {
+          cancelPending(state, effects);
+          state.stoppedAtBoundary = true;
+          effects.push({ type: 'stoppedAtBoundary' });
+        }
+        break;
+      case 'ended': {
+        const seconds = Number(event.pauseSeconds) || 0;
+        if (state.mode === 'continuous' && hasNext) {
+          if (seconds > 0) {
+            state.pendingAdvance = true;
+            effects.push({ type: 'scheduleAdvance', seconds });
+          } else {
+            select(state, state.index + 1, true, effects);
+          }
+        } else {
+          state.stoppedAtBoundary = true;
+        }
+        break;
+      }
+      case 'advanceDue':
+        if (state.pendingAdvance) {
+          state.pendingAdvance = false;
+          select(state, state.index + 1, true, effects);
+        }
+        break;
+      default:
+        throw new Error(`Unknown navigation event: ${event.type}`);
+    }
+    return { state, effects };
+  }
+  return { create, reduce, DOUBLE_PREVIOUS_MS };
+})();
+"""
 
 
 PLAYER_TEMPLATE = r'''<!doctype html>
@@ -102,6 +220,7 @@ button { min-width: 3.2rem; font-weight: 700; }
 </div>
 <audio id="audio" preload="auto"></audio>
 <script id="player-data" type="application/json">__PLAYER_DATA__</script>
+<script>__NAVIGATION_JS__</script>
 <script>
 const data = JSON.parse(document.querySelector('#player-data').textContent);
 const audio = document.querySelector('#audio');
@@ -110,10 +229,7 @@ const status = document.querySelector('#status');
 const play = document.querySelector('#play');
 const mode = document.querySelector('#mode');
 const speed = document.querySelector('#speed');
-let index = 0;
-let lastPrevious = 0;
-let stoppedAtBoundary = false;
-let pendingAdvanceTimer = null;
+let advanceTimer = null;
 const storageKey = `dense-reader-spike:${data.sourceUrl}`;
 let savedState = {};
 try { savedState = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}
@@ -205,7 +321,7 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     p.className = `passage ${unit.kind === 'heading' ? 'heading' : ''} ${unit.source.source_kind === 'generated' ? 'generated' : ''}`;
     p.dataset.index = unitIndex;
     p.textContent = unit.text;
-    p.addEventListener('click', () => select(unitIndex, false));
+    p.addEventListener('click', () => dispatch({ type: 'select', index: unitIndex, autoplay: false }));
     passages.append(p);
   }
 }
@@ -217,32 +333,12 @@ function showVisual(unit, block) {
     );
   });
 }
+let navigation = PlayerNavigation.create(data.units.length, { index: savedState.index, mode: mode.value });
+function currentUnit() { return data.units[navigation.index]; }
 function saveState() {
   try {
-    localStorage.setItem(storageKey, JSON.stringify({ index, mode: mode.value, speed: speed.value }));
+    localStorage.setItem(storageKey, JSON.stringify({ index: navigation.index, mode: mode.value, speed: speed.value }));
   } catch (_) {}
-}
-function cancelPendingAdvance() {
-  if (pendingAdvanceTimer !== null) {
-    clearTimeout(pendingAdvanceTimer);
-    pendingAdvanceTimer = null;
-  }
-}
-function select(nextIndex, autoplay) {
-  cancelPendingAdvance();
-  index = Math.max(0, Math.min(data.units.length - 1, nextIndex));
-  const unit = data.units[index];
-  const block = blocksById.get(unit.block_id);
-  audio.src = unit.audio_path;
-  stoppedAtBoundary = false;
-  audio.playbackRate = Number(speed.value);
-  document.querySelectorAll('.passage').forEach((p, i) => p.classList.toggle('active', i === index));
-  const current = document.querySelector(`[data-index="${index}"]`);
-  showVisual(unit, block);
-  current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${unit.text}`;
-  saveState();
-  if (autoplay) startPlayback();
 }
 function setPlaying(playing) { play.textContent = playing ? 'Pause' : 'Play'; }
 function startPlayback() {
@@ -251,55 +347,57 @@ function startPlayback() {
     // (such as a browser autoplay block) needs the reader to press Play.
     if (error && error.name === 'AbortError') return;
     setPlaying(false);
-    status.textContent = `Press Play to start audio · ${data.units[index].text}`;
+    status.textContent = `Press Play to start audio · ${currentUnit().text}`;
   });
 }
-play.addEventListener('click', () => {
-  if (pendingAdvanceTimer !== null) {
-    cancelPendingAdvance();
-    stoppedAtBoundary = true;
-    setPlaying(false);
-    status.textContent = `Paused after ${data.units[index].text}`;
-    return;
-  }
-  if (!audio.paused) { audio.pause(); return; }
-  if (stoppedAtBoundary && index < data.units.length - 1) select(index + 1, true);
-  else startPlayback();
-});
-document.querySelector('#replay').addEventListener('click', () => { cancelPendingAdvance(); stoppedAtBoundary = false; audio.currentTime = 0; startPlayback(); });
-document.querySelector('#next').addEventListener('click', () => select(index + 1, !audio.paused));
-document.querySelector('#previous').addEventListener('click', () => {
-  const now = Date.now();
-  const shouldMove = now - lastPrevious < 2000;
-  lastPrevious = now;
-  if (shouldMove) select(index - 1, true); else { stoppedAtBoundary = false; audio.currentTime = 0; startPlayback(); }
-});
-mode.addEventListener('change', () => {
-  if (pendingAdvanceTimer !== null && mode.value !== 'continuous') {
-    cancelPendingAdvance();
-    stoppedAtBoundary = true;
-    setPlaying(false);
-  }
+function loadUnit(index, autoplay) {
+  const unit = data.units[index];
+  const block = blocksById.get(unit.block_id);
+  audio.src = unit.audio_path;
+  audio.playbackRate = Number(speed.value);
+  document.querySelectorAll('.passage').forEach((p, i) => p.classList.toggle('active', i === index));
+  showVisual(unit, block);
+  document.querySelector(`[data-index="${index}"]`).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${unit.text}`;
   saveState();
-});
+  if (autoplay) startPlayback();
+}
+function applyEffect(effect) {
+  switch (effect.type) {
+    case 'load': loadUnit(effect.index, effect.autoplay); break;
+    case 'play': startPlayback(); break;
+    case 'pause': audio.pause(); break;
+    case 'restart': audio.currentTime = 0; startPlayback(); break;
+    case 'cancelAdvance': clearTimeout(advanceTimer); advanceTimer = null; break;
+    case 'scheduleAdvance':
+      status.textContent = `${currentUnit().text} · continuing in ${effect.seconds} seconds`;
+      setPlaying(true);
+      advanceTimer = setTimeout(() => { advanceTimer = null; dispatch({ type: 'advanceDue' }); }, effect.seconds * 1000);
+      break;
+    case 'stoppedAtBoundary':
+      setPlaying(false);
+      status.textContent = `Paused after ${currentUnit().text}`;
+      break;
+  }
+}
+function dispatch(event) {
+  const result = PlayerNavigation.reduce(navigation, event);
+  navigation = result.state;
+  result.effects.forEach(applyEffect);
+}
+play.addEventListener('click', () => dispatch({ type: 'togglePlay', audioPaused: audio.paused }));
+document.querySelector('#replay').addEventListener('click', () => dispatch({ type: 'replay' }));
+document.querySelector('#next').addEventListener('click', () => dispatch({ type: 'next', audioPaused: audio.paused }));
+document.querySelector('#previous').addEventListener('click', () => dispatch({ type: 'previous', now: Date.now() }));
+mode.addEventListener('change', () => { dispatch({ type: 'modeChanged', mode: mode.value }); saveState(); });
 speed.addEventListener('change', () => { audio.playbackRate = Number(speed.value); saveState(); });
 audio.addEventListener('play', () => setPlaying(true));
 audio.addEventListener('pause', () => setPlaying(false));
 audio.addEventListener('ended', () => {
   setPlaying(false);
-  if (mode.value === 'continuous' && index < data.units.length - 1) {
-    const pauseSeconds = Number(data.units[index].source?.attributes?.pause_after_seconds || 0);
-    if (pauseSeconds > 0) {
-      status.textContent = `${data.units[index].text} · continuing in ${pauseSeconds} seconds`;
-      setPlaying(true);
-      pendingAdvanceTimer = setTimeout(() => {
-        pendingAdvanceTimer = null;
-        select(index + 1, true);
-      }, pauseSeconds * 1000);
-    } else select(index + 1, true);
-  } else stoppedAtBoundary = true;
+  dispatch({ type: 'ended', pauseSeconds: Number(currentUnit().source?.attributes?.pause_after_seconds || 0) });
 });
-select(Number.isInteger(savedState.index) ? savedState.index : 0, false);
+loadUnit(navigation.index, false);
 </script>
 </body>
 </html>

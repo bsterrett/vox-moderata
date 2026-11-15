@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 import pysbd
 
 from .models import GENERATED_PLACEHOLDER_WARNING, Block, NarrationUnit, SourceRef
+from .narration import DENSE_TABLE_ANNOUNCEMENT, table_inspection_attributes
 from .ocr_layout import looks_like_table, prose_chunks
 
 
@@ -88,6 +89,8 @@ def segment_blocks(
                         **semantic_attributes,
                         "reason": "announce a non-prose source item that is available for inspection",
                         "announced_source_kind": block.source.source_kind,
+                        # A table announcement follows the same inspect-and-pause policy as OCR tables.
+                        **(table_inspection_attributes() if block.kind == "table" else {}),
                     },
                 )
             else:
@@ -274,7 +277,7 @@ def _append_image_units(
         _append_unit(
             units,
             kind="placeholder",
-            text="A dense table is available for inspection.",
+            text=DENSE_TABLE_ANNOUNCEMENT,
             block=block,
             source=SourceRef(
                 source_kind="generated",
@@ -283,8 +286,7 @@ def _append_image_units(
                 attributes={
                     **block.source.attributes,
                     "reason": "OCR layout contains repeated tabular columns",
-                    "narration_disposition": "inspect",
-                    "pause_after_seconds": 2.0,
+                    **table_inspection_attributes(),
                     "ocr_line_count": len(ocr_lines),
                 },
             ),

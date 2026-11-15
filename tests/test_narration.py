@@ -112,3 +112,44 @@ def test_merged_ocr_header_is_flagged_without_guessing_boundaries() -> None:
 
     assert prepared.spoken_text == unit.text
     assert any("date" in warning for warning in prepared.warnings)
+
+
+def _segmented_table_units() -> list[NarrationUnit]:
+    from dense_reader.models import Block
+    from dense_reader.segment import segment_blocks
+
+    def row(texts: list[str], top: int) -> list[dict]:
+        return [
+            {"text": text, "confidence": 0.99, "box": [[left, top], [left + 80, top], [left + 80, top + 30], [left, top + 30]]}
+            for text, left in zip(texts, (0, 300, 600))
+        ]
+
+    ocr_lines = row(["Stage", "Time", "Memory"], 0) + row(["Build", "5 h", "153 GB"], 60) + row(["Replay", "14 h", "230 GB"], 120)
+    source = SourceRef(source_kind="html", source_url="https://example.test", locator="fixture")
+    image = Block(id="block-00000", order=0, kind="image", text="table.png", source=source)
+    pdf_source = SourceRef(
+        source_kind="pdf",
+        source_url="https://example.test",
+        locator="#/tables/0",
+        attributes={"generated_placeholder": True},
+    )
+    pdf_table = Block(id="block-00001", order=1, kind="table", text="Table available for inspection.", source=pdf_source)
+    units = segment_blocks([image, pdf_table], image_ocr={"block-00000": ocr_lines})
+    return [unit for unit in units if unit.kind == "placeholder"]
+
+
+def test_segmenter_and_preparation_share_one_table_policy() -> None:
+    from dense_reader.narration import TABLE_PAUSE_SECONDS
+
+    ocr_table, pdf_table = _segmented_table_units()
+
+    for unit in (ocr_table, pdf_table):
+        assert unit.source.attributes["narration_disposition"] == "inspect"
+        assert unit.source.attributes["pause_after_seconds"] == TABLE_PAUSE_SECONDS
+        prepared = prepare_unit(unit)
+        assert prepared.disposition == "inspect"
+        assert prepared.pause_after_seconds == TABLE_PAUSE_SECONDS
+        assert prepared.spoken_text == unit.spoken_text
+        assert prepared.transformations == []
+    assert ocr_table.spoken_text == "A dense table is available for inspection."
+    assert pdf_table.spoken_text == "Table available for inspection."

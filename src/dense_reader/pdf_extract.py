@@ -11,6 +11,7 @@ from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc import DoclingDocument
 
 from .models import GENERATED_PLACEHOLDER_WARNING, Block, SourceRef
+from .narration import TABLE_PLACEHOLDER_ANNOUNCEMENT
 
 
 LABEL_TO_KIND = {
@@ -124,7 +125,7 @@ def blocks_from_docling(
             text = {
                 "picture": "Figure available for inspection.",
                 "chart": "Chart available for inspection.",
-                "table": "Table available for inspection.",
+                "table": TABLE_PLACEHOLDER_ANNOUNCEMENT,
                 "formula": "Formula available for inspection.",
             }[label]
             attributes["generated_placeholder"] = True

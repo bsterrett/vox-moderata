@@ -81,7 +81,8 @@ The spike runs on Windows with Python 3.12 managed by `uv`. It also needs:
 - Windows PowerShell, which ships with Windows, for the free SAPI voice
   (PowerShell 7 is used instead when `pwsh.exe` is on `PATH`);
 - an installed Microsoft Edge or Google Chrome, used to render pages whose static
-  HTML is unusable (the LessWrong source needs this).
+  HTML is unusable (the LessWrong source needs this) and to run the player's
+  playback/navigation tests, which are skipped when neither browser is installed.
 
 Generated source snapshots, models, audio, and review artifacts live under ignored
 `runs/`, `.cache/`, and `.tools/` directories. [`.env.example`](.env.example) lists

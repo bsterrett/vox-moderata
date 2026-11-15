@@ -53,14 +53,22 @@ def capture_url(url: str, destination: Path, *, timeout_seconds: float = 60.0) -
     return metadata
 
 
+BROWSER_CANDIDATES = (
+    Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+    Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+)
+
+
+def installed_browser() -> Path | None:
+    """Return an installed Edge or Chrome executable for Playwright, if there is one."""
+    return next((path for path in BROWSER_CANDIDATES if path.exists()), None)
+
+
 def capture_rendered_url(url: str, destination: Path) -> CaptureMetadata:
     """Capture a browser-rendered DOM using an already-installed local browser."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    browser_candidates = [
-        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-    ]
-    executable = next((path for path in browser_candidates if path.exists()), None)
+    executable = installed_browser()
     if executable is None:
         raise RuntimeError("No supported installed Edge or Chrome executable was found")
 
