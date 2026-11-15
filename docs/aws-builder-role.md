@@ -6,20 +6,20 @@ as well as publish code and locally prepared documents. Keep
 `DenseReaderPollyTestRole` for the listening experiment. Use profile
 `dense-reader-builder` and one-hour sessions.
 
-Status: first-pass design, 2026-11-14. No role has been created. The
-[hosted-version design](first-hosted-version.md) supplies the service inventory.
-The trust, source-permission, and profile templates are included; complete
-builder, deployment, and runtime policies must be compiled against the actual
-infrastructure template. The matrix below is a permission specification, not an
-attachable policy.
+Status: IAM-only setup prepared on 2026-11-14; administrator execution is pending.
+The [setup guide](aws-builder-setup.md) lists the exact changes and CloudShell
+steps. The [standalone script](../tools/create_aws_builder_roles.py) creates only
+the three roles and IAM policies. Its render-only default makes no AWS calls.
+Grants needing generated hosting-resource IDs are deferred. No role exists yet
+as a result of this work.
 
 ## Existing access
 
 The local `codex-bootstrap` source profile authenticated successfully with STS.
-AWS denied `GetRole`, `ListRolePolicies`, and `ListAttachedRolePolicies` on the
-Polly role. That establishes that inspection is not permitted, not whether
-`CreateRole` is permitted. The Polly role's operations are documented locally,
-not newly verified from IAM.
+AWS denied IAM role inspection and `GetUser` for the source identity. The local
+identity therefore cannot complete the bootstrap's required preflight. This is
+not a claim that a `CreateRole` call was attempted. The owner has confirmed that
+an administrator console/CloudShell session is available.
 
 Use an authenticated administrator session for initial access setup; do not give
 agents administrator credentials. Keep rendered policies and real account/resource
@@ -39,11 +39,12 @@ flowchart LR
     Builder --> Polly[Bounded local Polly synthesis]
 ```
 
-An administrator bootstrap creates these three roles and the deployment-artifact
-bucket required before the application stack exists. The application stack
-creates the site, private library, authentication, API, and state resources using
-the existing runtime role; it contains no IAM resources. Agents can then apply
-routine infrastructure changes without administrator intervention.
+The administrator setup creates only these three roles and a narrow source-user
+AssumeRole grant. Hosting resources are provisioned separately. Initial policies
+cover explicitly named project resources; grants for CloudFront, HTTP API, and
+Cognito are omitted until their IDs can be supplied. An administrator must bind
+those IDs before the role supports the complete hosted application. The future
+application stack contains no IAM resources.
 
 The builder trusts exactly the local source principal verified by STS. It can
 pass only `DenseReaderDeploymentRole` to `cloudformation.amazonaws.com`.
@@ -67,13 +68,13 @@ that deployed code preserves application data or that local code obeys a budget.
 
 | Capability | Operations | Restriction |
 | --- | --- | --- |
-| Provision and change hosting | CloudFormation create/update, change-set create/describe/execute/delete, stack/template/resource reads, cancellation and rollback | Exact application stack names in `us-west-2`; require the deployment role with `cloudformation:RoleARN` where supported |
+| Provision and change hosting | CloudFormation create/update, change-set create/describe/execute/delete, stack/template/resource reads, cancellation and rollback | Only `dense-reader-dev` in `us-west-2`; require the deployment role with `cloudformation:RoleArn` where supported |
 | Validate templates | Required validation/template-summary APIs | Only the unscoped validation actions AWS requires |
 | Delegate provisioning | `iam:PassRole` | Exact deployment role; passed only to CloudFormation |
 | Publish code | S3 list/location/get/put and required multipart operations | Exact site bucket and deployment `releases/` prefix |
 | Publish/unpublish library | S3 list/get/put/delete for manifests, catalog, and bundle objects | Exact private content bucket and defined prefixes; no other buckets |
 | Local speech | `polly:SynthesizeSpeech`, `polly:DescribeVoices` | `Resource: "*"`, requested region `us-west-2`; caller-enforced estimates and spending allowances |
-| Refresh web assets | CloudFront invalidations/status reads | Project distribution only |
+| Refresh web assets | CloudFront invalidations/status reads | Deferred until an actual distribution ID is bound |
 | Diagnose failures | CloudWatch log stream/event reads and relevant alarm reads | Project log groups and supported alarm scopes |
 
 S3 object deletion is for explicit unpublishing and cleanup, not a broad recursive
@@ -101,17 +102,18 @@ and IAM are global, so a blanket regional deny would be inappropriate.
 
 | Service | Infrastructure it may manage | Boundary |
 | --- | --- | --- |
-| S3 | Site/content buckets, encryption, public-access block, ownership, CORS, lifecycle, versioning, required policies | Exact project bucket names; no account-level controls |
-| CloudFront | Application distribution, origin access control, HTTPS/cache configuration | Project distribution and exact OAC ID; AWS hostname and managed cache policies |
-| Cognito | Owner user pool, public app client, hosted domain, scopes | Project pool only; no identity pool or SMS role |
-| API Gateway | HTTP API, JWT authorizer, integrations, routes, stages | Project API and descendants; no account-wide API settings |
-| Lambda | API function, versions, alias, concurrency and invocation policy | One named function; API Gateway invocation restricted to the actual source API |
+| S3 | Create named site/content/deployment buckets and manage encryption, public-access block, ownership, CORS, lifecycle, versioning and policies; read deployment packages | Exact bucket names; creation in `us-west-2`; code reads only under deployment `releases/` |
+| CloudFront | Configure existing application distribution and origin access control | Deferred until exact distribution/OAC IDs are bound |
+| Cognito | Configure existing owner pool, public app client, hosted domain and scopes | Deferred until the pool ID is bound; no identity pool or SMS role |
+| API Gateway | Configure existing HTTP API, authorizer, integrations, routes and stages | Deferred until the API ID is bound; no account-wide settings |
+| Lambda | API function, versions, alias, concurrency and invocation policy | One named function and API Gateway service principal; the application template must set the actual invocation source API |
 | DynamoDB | Progress table, recovery settings and tags | Exact table and supported backup resources; no item access for provisioning |
 | CloudWatch | Log group/retention and alarms | Exact project log-group/alarm names |
 | IAM | Read/pass runtime role | Exact runtime-role ARN; pass only to Lambda; no IAM mutation |
 
 Use `DeletionPolicy` and `UpdateReplacePolicy` retention for persistent resources.
-Keep the bootstrap stack and roles outside the builder's stack permissions.
+The IAM-only setup creates no bootstrap stack. Keep the roles and any later
+administrator-owned stack outside the builder's mutation permissions.
 Do not store credentials in CloudFormation parameters, outputs, or templates.
 Resource-policy checks must enforce private S3 access and scoped Lambda invocation;
 the ability to change the application's policies is trusted infrastructure power.
@@ -119,18 +121,13 @@ the ability to change the application's policies is trusted infrastructure power
 ### Resources with generated IDs
 
 CloudFront, Cognito, and API Gateway IDs cannot be constrained by a friendly name
-prefix. For operations with supported create-time tags, require
-`Project=dense-reader` and `Environment=dev`, then constrain updates to those
-resource tags. Do not permit unrestricted tagging that can claim unrelated
-resources. Verify dependent tagging permissions as well as the create action.
-
-Where tag-based isolation is unavailable, allocate the resource in the initial
-administrator bootstrap, pin its actual ARN, and delegate ongoing changes to that
-resource. CloudFront origin access control needs this treatment. Verify HTTP API
-descendant authorization rather than assuming REST API tag inheritance applies;
-pin the actual API ID if needed. If an identifier is allocated outside the app
-stack, import it into the app stack before subsequent stack-managed updates so
-two stacks do not compete to own it.
+prefix. Following the owner's roles-only instruction, setup omits those grants
+until actual IDs exist. Supply a reviewed `--bindings-json` file when they are
+provisioned; an administrator can apply it with `--update-existing`. Tags label
+the roles but are not the resource authorization boundary. Replacing a bound
+resource requires an administrator to review and rebind the scope; ordinary
+configuration updates do not. This intentionally defers full unattended hosting
+provisioning rather than granting account-wide access to those services.
 
 List unavoidable `Resource: "*"` operations individually with the reason and
 supported conditions. An AccessDenied error does not justify adding service-wide
@@ -167,23 +164,23 @@ Included templates:
 - [Local profile](../config/aws-builder-profile.example): append to ignored
   `.aws/config`, preserving the Polly profile.
 
-Before creating the role, prepare the bootstrap and application templates, compile
-the three identity policies, and fill every placeholder with verified IDs. Run
-IAM Access Analyzer policy validation and inspect effective grants. Simulate both
-allowed and denied operations; simulation alone does not prove resource-policy
-behavior. Set builder sessions to 3,600 seconds and recognizable per-agent names.
+The executable handoff is [aws-builder-setup.md](aws-builder-setup.md). It renders
+IAM policies, runs IAM Access Analyzer and allow/deny simulations, and checks
+installed trust, grants, session duration, and the source identity's effective
+AssumeRole permission. Simulation alone does
+not prove resource-policy behavior or every deployment-provider dependency.
 
-Using the builder role, prove a synthetic application stack can be created,
-updated, and rolled back; code and a synthetic private bundle can be published;
+Using the builder role after setup, prove a synthetic application change can be
+applied and rolled back; code and a synthetic private bundle can be published;
 and logs can be read. Prove IAM mutation, passing unrelated roles, changing
 unrelated services, and direct private-data access by unsigned readers fail.
 Use a policy simulator for speech permissions unless a paid smoke test is within
 an explicitly authorized allowance. Record the actual results before claiming
 the role is ready for unattended agents.
 
-No new IAM role, grant, policy simulation, paid synthesis, or hosting deployment
-was performed during this design pass. The successful AWS action was a read-only
-STS identity check; IAM inspection returned AccessDenied.
+No AWS IAM role, grant, policy simulation, synthesis, or hosting deployment has
+been performed. Local tests, template linting, and public IAM action metadata
+checks passed. IAM reads using the local source identity returned AccessDenied.
 
 ## Cost and recovery implications
 

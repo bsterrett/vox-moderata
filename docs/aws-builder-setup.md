@@ -1,0 +1,128 @@
+# Create only the AWS builder roles
+
+Use [create_aws_builder_roles.py](../tools/create_aws_builder_roles.py) in an
+administrator AWS CloudShell session. It is standalone and creates **IAM roles
+and policies only**. The owner explicitly narrowed the request on 2026-11-14 and
+confirmed that the earlier foundation command had not been run.
+
+No roles have been created yet. The local `codex-bootstrap` identity can
+authenticate but cannot perform the IAM reads required by setup. The owner has
+an administrator console/CloudShell sign-in available.
+
+## Exact changes
+
+- Create `DenseReaderBuilderRole`, trusting only the verified existing source
+  IAM user, with a one-hour maximum session.
+- Create `DenseReaderDeploymentRole`, trusting only CloudFormation.
+- Create `DenseReaderApiRuntimeRole`, trusting only Lambda.
+- Attach each role's scoped inline permissions.
+- Add `DenseReaderBuilderAssumeRole` to the existing source user. It permits
+  assumption of the builder role only and preserves existing policies, including
+  the Polly role grant.
+
+No CloudFormation stack, S3 bucket, CloudFront distribution, origin access control,
+HTTP API, Cognito pool, Lambda function, DynamoDB table, user, access key, or
+application is created. The script makes no speech calls and sends no email.
+Its only AWS clients are STS, IAM, and IAM Access Analyzer.
+
+## What the initial policies permit
+
+The builder can request creation/update of `dense-reader-dev` through the fixed
+deployment role, publish code and document objects to exact project bucket names,
+call Polly in `us-west-2` within separately authorized spending allowances, and
+read the project's logs. The deployment role can create the three specifically
+named buckets, the one named API Lambda, and the one named progress table, and
+manage their configuration. The API runtime role can read published content,
+save position, and write its own logs.
+
+These grants do not create those resources. Neither the builder nor deployment
+role can change IAM policies or trust, create users/access keys, or pass unrelated
+roles. Account-level administration and unrelated project resources are excluded.
+
+**CloudFront, API Gateway, and Cognito permissions are initially omitted.** Their
+generated resource IDs do not exist yet, so exact-ID grants cannot be filled in.
+This is a staged access setup, not a claim that the complete hosted stack can
+already be provisioned unattended. When hosting is deliberately provisioned,
+an administrator can supply the actual IDs and apply a reviewed policy update.
+No account-wide creation/tagging grant is substituted for those missing IDs.
+
+## CloudShell steps
+
+1. Sign in to the intended AWS account with an administrator identity and open
+   [CloudShell in Oregon](https://us-west-2.console.aws.amazon.com/cloudshell/home?region=us-west-2).
+2. Select **Actions → Upload file** and upload the **new**
+   `tools/create_aws_builder_roles.py`. Do not use the earlier
+   `bootstrap_aws_builder.py` command; that draft has been removed from the project.
+3. Verify the account ID and run the IAM-only script:
+
+```bash
+aws sts get-caller-identity --query Account --output text
+python3 create_aws_builder_roles.py --account-id ACCOUNT_ID --source-user codex-bootstrap --apply
+```
+
+Replace `ACCOUNT_ID` with the intended 12-digit account. CloudShell includes
+Python and boto3 ([AWS software inventory](https://docs.aws.amazon.com/cloudshell/latest/userguide/vm-specs.html));
+there is no dependency install or repository clone.
+
+The script verifies the account and source user, refuses unrelated same-name
+roles/policies, validates policies using IAM Access Analyzer, and runs allowed
+and denied identity-policy simulations **before any writes**. Errors and security
+warnings stop setup. It reads back installed trust and grants, checks the source
+identity's effective AssumeRole permission, and prints:
+
+```text
+SETUP_COMPLETE: arn:aws:iam::...:role/DenseReaderBuilderRole
+```
+
+Return that line to the local agent. If it reports `SETUP_STOPPED`, return the
+error text. No credentials are printed or saved; do not copy environment
+variables or tokens into chat. Reports and a local profile fragment go into
+`aws-role-setup/`. A failed run never deletes resources or silently overwrites
+unrelated policies. An unchanged rerun is safe; it also fills missing policies
+on roles created by a partially completed run. IAM propagation can briefly delay
+effective access, so a failed check may need a later rerun.
+
+## Optional review before applying
+
+Omit `--apply` to render JSON policies and the trust/profile information without
+making any AWS calls. Locally, use an ignored output directory:
+
+```powershell
+.venv/Scripts/python.exe tools/create_aws_builder_roles.py `
+  --account-id ACCOUNT_ID --output-dir tmp/aws-role-review
+```
+
+The builder, deployment, and runtime policy files contain only populated grants;
+there are no fake resource IDs or broad fallback permissions. Keep rendered
+account-specific output out of version control.
+
+## Bind generated IDs later
+
+After the corresponding resources exist, prepare a JSON object containing any
+of `DistributionId`, `OriginAccessControlId`, `HttpApiId`, and `UserPoolId`.
+Only actual IDs in this account/region are appropriate; wildcard and ARN strings
+are rejected. Render and review the proposed policies first, then an administrator
+may run:
+
+```bash
+python3 create_aws_builder_roles.py --account-id ACCOUNT_ID --bindings-json bindings.json --apply --update-existing
+```
+
+The default refuses to change an existing differing policy. `--update-existing`
+is an explicit instruction to apply the reviewed policy changes; keep all intended
+bindings in the file so existing grants are not accidentally removed. This updates
+only roles owned by this script and never changes their trust or other policies.
+
+## Verification limits
+
+Local tests cover the permission boundaries, absence of hosting calls, wrong-account
+and collision handling, partial/unchanged reruns, and rejection of unsafe IDs.
+IAM actions and condition/resource support are checked against AWS's public service
+authorization metadata. AWS policy validation/simulation and actual AssumeRole
+remain pending administrator execution.
+
+After setup, the local agent appends the generated profile fragment to ignored
+`.aws/config`, verifies assumption and allowed/denied operations, and records the
+result. End-to-end deployment remains a separate verification step when hosting
+is provisioned. A policy simulation is not proof of all service dependencies,
+resource policies, or organization-level restrictions.

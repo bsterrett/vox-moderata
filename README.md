@@ -37,12 +37,14 @@ The first hosted version will play documents prepared on the owner's computer,
 with private sign-in and cross-device resume. Local agents should be able to
 provision and change this project's hosting infrastructure using a separate
 builder role. The [first-pass design](docs/first-hosted-version.md) and
-[role specification](docs/aws-builder-role.md) describe the proposed AWS services
-and permission boundaries; no new role or hosting has been deployed.
+[role specification](docs/aws-builder-role.md) describe the AWS service scope
+and permission boundaries. A tested [IAM-only CloudShell setup](docs/aws-builder-setup.md)
+is ready; no new role or hosting has been deployed yet. Hosting grants that need
+generated resource IDs will be bound separately when those resources exist.
 
 The initial cost target is USD 50/month, treated as a usage-dependent planning
-and alert threshold. Next: accept the technical choices, then materialize and
-validate the infrastructure and IAM policies. Full-document narration preparation
+and alert threshold. Next: complete the administrator bootstrap and verify the
+builder role's actual access. Full-document narration preparation
 and real-phone background/media-control testing remain
 implementation requirements. Unresolved choices are on the
 [decision log's Open list](docs/decisions.md#open).
@@ -73,6 +75,8 @@ See:
 - [`docs/first-hosted-version.md`](docs/first-hosted-version.md) and
   [`docs/aws-builder-role.md`](docs/aws-builder-role.md) for the first hosted
   release design and local-agent provisioning role.
+- [`docs/aws-builder-setup.md`](docs/aws-builder-setup.md) for the executable
+  administrator handoff and verification status.
 
 ## Run the local spike
 

@@ -1,8 +1,9 @@
 # Cloud speech test authentication
 
-The separate [builder-role design](aws-builder-role.md) covers provisioning the
-first hosted application and publishing locally prepared documents. That role
-has not been created; it does not rename or broaden the Polly test role below.
+The separate [builder-role design](aws-builder-role.md) and
+[CloudShell setup](aws-builder-setup.md) cover provisioning the first hosted
+application and publishing locally prepared documents. The new role has not yet
+been created; it does not rename or broaden the Polly test role below.
 
 ## Current state
 

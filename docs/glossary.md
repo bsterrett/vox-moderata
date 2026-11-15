@@ -104,6 +104,9 @@ should not change without a decision-log entry.
   and logging operations; it cannot deploy infrastructure.
 - **Bootstrap:** the initial administrator setup of roles, permission limits,
   and prerequisites needed before agents can provision the application.
+- **Resource binding:** an administrator-supplied resource ID used to restrict
+  a role's IAM grants to that exact resource. The roles-only setup defers grants
+  for CloudFront, HTTP API, and Cognito until those bindings exist.
 
 These hosted concepts are defined by the
 [first-pass design](first-hosted-version.md); implementation details remain

@@ -302,6 +302,34 @@ expects usage-dependent costs, not a fixed bill. Technical adoption, final
 policies, and execution allowances remain to be recorded. No new role, hosting,
 or paid synthesis was created by the design pass.
 
+The subsequent roles-only setup decision below narrows the administrator handoff:
+initial role creation must not provision hosting resources.
+
+### 2026-11-14 — Create IAM roles without provisioning hosting resources
+
+The owner requested creation of the builder role, confirmed an administrator
+CloudShell session is available, and then explicitly limited setup to roles only.
+The briefly approved empty-foundation scope was withdrawn before its command
+was run. The executable handoff therefore creates three IAM roles with inline
+permissions and one additive AssumeRole grant on the existing source user.
+It creates no CloudFormation stack or hosting resources.
+
+Reasons: access setup should be independently reviewable and should not begin
+hosting provision. Initial policies can safely target explicit bucket, function,
+table, and application-stack names. CloudFront, HTTP API, and Cognito IDs are
+generated, so their permissions are omitted until actual IDs are supplied through
+a reviewed administrator policy update. The result is staged access, not complete
+unattended deployment authority for every planned service on day one.
+
+Alternatives considered: creating an empty private foundation to obtain all IDs
+immediately (withdrawn by the owner); account-wide service creation/tagging grants
+(not selected). The [setup guide](aws-builder-setup.md) and
+[IAM-only script](../tools/create_aws_builder_roles.py) implement this scope.
+
+Consequences: no hosting or speech spending is triggered by role setup. Actual
+AWS policy validation, creation, and local AssumeRole verification remain pending
+the administrator run. The existing Polly role and its permissions are preserved.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
