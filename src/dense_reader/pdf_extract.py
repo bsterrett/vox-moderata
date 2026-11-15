@@ -10,7 +10,7 @@ from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc import DoclingDocument
 
-from .models import Block, SourceRef
+from .models import GENERATED_PLACEHOLDER_WARNING, Block, SourceRef
 
 
 LABEL_TO_KIND = {
@@ -119,6 +119,7 @@ def blocks_from_docling(
                     }
                 )
 
+        warnings: list[str] = []
         if not text:
             text = {
                 "picture": "Figure available for inspection.",
@@ -126,8 +127,8 @@ def blocks_from_docling(
                 "table": "Table available for inspection.",
                 "formula": "Formula available for inspection.",
             }[label]
-
-        warnings = ["placeholder text generated for non-prose source item"] if not getattr(item, "text", "") else []
+            attributes["generated_placeholder"] = True
+            warnings.append(GENERATED_PLACEHOLDER_WARNING)
         if label in VISUAL_LABELS and "local_image_path" not in attributes:
             warnings.append("visual crop unavailable; source text and PDF provenance retained")
         blocks.append(

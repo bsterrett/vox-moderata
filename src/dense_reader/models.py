@@ -23,6 +23,10 @@ UnitKind = Literal[
     "placeholder",
 ]
 
+# Block warning recorded when an extractor substitutes announcement text for a
+# figure, table, or formula that has no source text of its own.
+GENERATED_PLACEHOLDER_WARNING = "placeholder text generated for non-prose source item"
+
 
 @dataclass(slots=True)
 class SourceRef:

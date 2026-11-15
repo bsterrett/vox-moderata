@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -10,6 +13,26 @@ from lxml import etree
 from trafilatura import extract
 
 from .models import Block, SourceRef
+
+
+TAG_KINDS = {
+    "head": "heading",
+    "p": "paragraph",
+    "quote": "quote",
+    "item": "list_item",
+    "graphic": "image",
+    "table": "table",
+    "code": "code",
+}
+# Elements whose own text can surround nested blocks, such as a list item that
+# introduces a sub-list or a paragraph with an inline screenshot.
+TEXT_CONTAINERS = {"head", "p", "quote", "item"}
+# A list item's own text that is only its bullet or number.
+LIST_MARKER = re.compile(
+    r"[•◦▪▫‣∙·○●■□–—*-]|\(?(?:\d{1,3}|[A-Za-z]|[ivxlcdm]{1,6}|[IVXLCDM]{1,6})[.)]"
+)
+# A footnote's link back to its reference, such as LessWrong's "^" or "↩︎".
+BACKLINK_MARKER = re.compile(r"\^|↩[\ufe0e\ufe0f]?")
 
 
 @dataclass(slots=True)
@@ -98,40 +121,54 @@ def extract_variants(html: str, source_url: str, output_dir: Path) -> dict[str, 
     return variants
 
 
-def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]:
-    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
-    root = etree.fromstring(xml.encode("utf-8"), parser=parser)
-    title = root.get("title")
-    blocks: list[Block] = []
-    tag_kinds = {
-        "head": "heading",
-        "p": "paragraph",
-        "quote": "quote",
-        "item": "list_item",
-        "graphic": "image",
-        "table": "table",
-        "code": "code",
-    }
+def _localname(node: Any) -> str | None:
+    """Return an element's local tag name, or None for comments and processing instructions."""
+    return etree.QName(node).localname if isinstance(node.tag, str) else None
 
-    for element in root.iter():
-        local_name = etree.QName(element).localname
-        if local_name not in tag_kinds:
-            continue
-        if local_name in {"p", "quote", "item"} and any(
-            etree.QName(child).localname in tag_kinds for child in element.iterdescendants()
-        ):
-            continue
 
-        if local_name == "graphic":
-            text = (element.get("alt") or element.get("title") or "").strip()
+def _normalized(parts: list[str]) -> str:
+    return " ".join("".join(parts).split())
+
+
+def _is_block_level(node: Any) -> bool:
+    name = _localname(node)
+    if name not in TAG_KINDS:
+        return False
+    # Trafilatura nests inline code inside paragraphs; only multi-line code is a block.
+    return name != "code" or "\n" in "".join(node.itertext())
+
+
+def _contains_block_level(node: Any) -> bool:
+    return any(_is_block_level(descendant) for descendant in node.iterdescendants())
+
+
+def _content_events(node: Any) -> Iterator[tuple[str, str, Any]]:
+    """Yield a container's own text and its nested blocks in document order.
+
+    Events are ("text", text, inline_node_or_None) and ("block", "", element).
+    Wrappers such as <list> are descended into so their nested blocks keep their place.
+    """
+    if node.text:
+        yield "text", node.text, None
+    for child in node:
+        if _localname(child) is None:
+            pass
+        elif _is_block_level(child):
+            yield "block", "", child
+        elif _contains_block_level(child):
+            yield from _content_events(child)
         else:
-            text = " ".join("".join(element.itertext()).split())
+            yield "text", "".join(child.itertext()), child
+        if child.tail:
+            yield "text", child.tail, None
 
-        attributes = {str(key): str(value) for key, value in element.attrib.items()}
-        links: list[dict[str, str]] = []
-        seen_links: set[tuple[str, str]] = set()
-        for descendant in element.iterdescendants():
-            if etree.QName(descendant).localname != "ref" or not descendant.get("target"):
+
+def _links(nodes: list[Any], source_url: str) -> list[dict[str, str]]:
+    links: list[dict[str, str]] = []
+    seen_links: set[tuple[str, str]] = set()
+    for node in nodes:
+        for descendant in node.iter():
+            if _localname(descendant) != "ref" or not descendant.get("target"):
                 continue
             link = {
                 "text": " ".join("".join(descendant.itertext()).split()),
@@ -141,26 +178,120 @@ def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]
             if identity not in seen_links:
                 seen_links.add(identity)
                 links.append(link)
+    return links
+
+
+def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]:
+    """Convert Trafilatura XML into ordered blocks without dropping or duplicating text.
+
+    A paragraph, list item, quote, or heading that contains nested blocks is split
+    around them: its own text becomes blocks of the same kind (marked with
+    ``container_segment``) placed before and after the nested blocks. A list item's
+    bare bullet, number, or footnote backlink is kept as ``item_marker`` (with its
+    links) on the next block instead of becoming a spoken unit. Tables are atomic,
+    so text inside them is emitted once.
+    """
+    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+    root = etree.fromstring(xml.encode("utf-8"), parser=parser)
+    tree = root.getroottree()
+    title = root.get("title")
+    blocks: list[Block] = []
+    pending_markers: list[tuple[str, list[Any]]] = []
+
+    def is_item_marker(text: str, nodes: list[Any]) -> bool:
+        if LIST_MARKER.fullmatch(text):
+            return True
+        return bool(BACKLINK_MARKER.fullmatch(text)) and any(
+            "fnref" in link["url"].casefold() for link in _links(nodes, source_url)
+        )
+
+    def append_block(
+        element: Any,
+        kind: str,
+        text: str,
+        link_nodes: list[Any],
+        extra_attributes: dict[str, Any] | None = None,
+    ) -> None:
+        attributes: dict[str, Any] = {str(key): str(value) for key, value in element.attrib.items()}
+        if pending_markers:
+            attributes["item_marker"] = " ".join(marker for marker, _ in pending_markers)
+            link_nodes = [node for _, nodes in pending_markers for node in nodes] + link_nodes
+            pending_markers.clear()
+        links = _links(link_nodes, source_url)
         if links:
             attributes["links"] = links
-        if local_name == "graphic" and attributes.get("src"):
+        if kind == "image" and attributes.get("src"):
             attributes["src"] = urljoin(source_url, attributes["src"])
-        if not text and local_name != "graphic":
-            continue
-
+        attributes.update(extra_attributes or {})
         order = len(blocks)
         blocks.append(
             Block(
                 id=f"block-{order:05d}",
                 order=order,
-                kind=tag_kinds[local_name],
+                kind=kind,
                 text=text,
                 source=SourceRef(
                     source_kind="html",
                     source_url=source_url,
-                    locator=root.getroottree().getpath(element),
+                    locator=tree.getpath(element),
                     attributes=attributes,
                 ),
             )
         )
+
+    def visit_container(element: Any, name: str) -> None:
+        parts: list[str] = []
+        link_nodes: list[Any] = []
+        segment = 0
+
+        def flush() -> None:
+            nonlocal segment
+            text = _normalized(parts)
+            nodes = list(link_nodes)
+            parts.clear()
+            link_nodes.clear()
+            if not text:
+                return
+            if name == "item" and is_item_marker(text, nodes):
+                pending_markers.append((text, nodes))
+                return
+            append_block(element, TAG_KINDS[name], text, nodes, {"container_segment": segment})
+            segment += 1
+
+        for event, text, node in _content_events(element):
+            if event == "block":
+                flush()
+                visit(node)
+            else:
+                parts.append(text)
+                if node is not None:
+                    link_nodes.append(node)
+        flush()
+        if pending_markers:
+            # A marker with no following block is still source text; keep it as a block.
+            marker = " ".join(marker for marker, _ in pending_markers)
+            nodes = [node for _, marker_nodes in pending_markers for node in marker_nodes]
+            pending_markers.clear()
+            append_block(element, TAG_KINDS[name], marker, nodes, {"container_segment": segment})
+
+    def visit(element: Any) -> None:
+        name = _localname(element)
+        if name is None:
+            return
+        if name not in TAG_KINDS:
+            for child in element:
+                visit(child)
+            return
+        if name in TEXT_CONTAINERS and _contains_block_level(element):
+            visit_container(element, name)
+            return
+        if name == "graphic":
+            text = (element.get("alt") or element.get("title") or "").strip()
+        else:
+            text = " ".join("".join(element.itertext()).split())
+        if not text and name != "graphic":
+            return
+        append_block(element, TAG_KINDS[name], text, [element])
+
+    visit(root)
     return title, blocks

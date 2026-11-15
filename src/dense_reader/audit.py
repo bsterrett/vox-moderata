@@ -63,8 +63,21 @@ def audit_document(document: SpikeDocument) -> dict:
                 }
             )
 
+    on_demand_block_count = 0
     for block in document.blocks:
         units = units_by_block.get(block.id, [])
+        if block.source.attributes.get("narration_disposition") == "on_demand":
+            # Footnote bodies are deliberately kept out of linear narration and shown on demand.
+            on_demand_block_count += 1
+            if units:
+                issues.append(
+                    {
+                        "code": "on_demand_block_narrated",
+                        "block_id": block.id,
+                        "detail": block.text[:160],
+                    }
+                )
+            continue
         if block.kind in PROSE_KINDS:
             reconstructed = "".join(unit.text for unit in units if unit.kind == "sentence")
             if reconstructed != block.text:
@@ -93,6 +106,7 @@ def audit_document(document: SpikeDocument) -> dict:
         "narration_unit_count": len(document.narration_units),
         "source_kinds": dict(sorted(Counter(unit.source.source_kind for unit in document.narration_units).items())),
         "link_count": link_count,
+        "on_demand_block_count": on_demand_block_count,
         "issue_counts": dict(sorted(issue_counts.items())),
         "issues": issues,
     }
@@ -108,7 +122,8 @@ def write_audit(audit: dict, output_dir: Path) -> None:
         f"# Extraction audit: {audit['slug']}",
         "",
         f"{audit['block_count']} blocks; {audit['narration_unit_count']} narration units; "
-        f"{audit['link_count']} retained links.",
+        f"{audit['link_count']} retained links; "
+        f"{audit.get('on_demand_block_count', 0)} blocks shown on demand instead of narrated.",
         "",
         "| Issue | Count |",
         "| --- | ---: |",

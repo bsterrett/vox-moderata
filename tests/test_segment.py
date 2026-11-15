@@ -146,3 +146,35 @@ def test_raw_url_is_retained_in_source_but_replaced_in_speech() -> None:
     assert units[0].text == text
     assert units[0].spoken_text == "Code is at link available."
     assert "raw URL retained" in units[0].warnings[0]
+
+
+def test_every_backlink_arrow_form_is_omitted_from_speech() -> None:
+    for text in ["A note.↩", "A note.↩︎", "A note.↩️", "A note. ↩︎ ↩︎2"]:
+        units = segment_blocks([make_block(text)])
+
+        assert "".join(unit.text for unit in units) == text
+        assert units[-1].spoken_text.endswith("A note.")
+        assert "↩" not in " ".join(unit.spoken_text for unit in units)
+
+
+def test_arrow_inside_a_sentence_is_kept() -> None:
+    units = segment_blocks([make_block("Press ↩ to confirm the proof.")])
+
+    assert units[0].spoken_text == "Press ↩ to confirm the proof."
+
+
+def test_generated_placeholder_is_marked_as_generated_not_source_text() -> None:
+    block = make_block("Table available for inspection.", kind="table")
+    block.source.attributes["generated_placeholder"] = True
+
+    units = segment_blocks([block])
+
+    assert units[0].kind == "placeholder"
+    assert units[0].source.source_kind == "generated"
+    assert units[0].source.attributes["announced_source_kind"] == "test"
+
+
+def test_extracted_table_text_keeps_its_source_kind() -> None:
+    units = segment_blocks([make_block("Stage Time 5 h", kind="table")])
+
+    assert units[0].source.source_kind == "test"

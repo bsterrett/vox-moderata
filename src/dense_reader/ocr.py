@@ -64,7 +64,7 @@ def ocr_document_images(document: SpikeDocument, run_dir: Path) -> dict[str, lis
                 {
                     "block_id": block.id,
                     "image_url": image_url,
-                    "image_path": str(image_path),
+                    "image_path": image_path.relative_to(run_dir).as_posix(),
                     "lines": lines,
                     "elapsed_seconds": output.elapse,
                 },

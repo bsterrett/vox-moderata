@@ -4,12 +4,15 @@ import re
 
 import pysbd
 
-from .models import Block, NarrationUnit, SourceRef
+from .models import GENERATED_PLACEHOLDER_WARNING, Block, NarrationUnit, SourceRef
 from .ocr_layout import looks_like_table, prose_chunks
 
 
 PROSE_KINDS = {"paragraph", "quote", "list_item"}
-SUFFIX_ONLY = re.compile(r"^(?:[.?!,;:'\"”’]+|\[\d+\]|↩︎)$")
+# Footnote "return to text" arrows appear with or without a text/emoji variation selector.
+BACKLINK = r"↩[\ufe0e\ufe0f]?"
+SUFFIX_ONLY = re.compile(rf"^(?:[.?!,;:'\"”’]+|\[\d+\]|(?:{BACKLINK}\d*\s*)+)$")
+TRAILING_BACKLINKS = re.compile(rf"(?:\s*{BACKLINK}\d*)+\s*$")
 RAW_URL = re.compile(r"https?://[^\s)\]}]+")
 FOOTNOTE_LABEL = re.compile(r"^\s*(\d+)\b")
 
@@ -63,6 +66,21 @@ def segment_blocks(
                         "quotation_end": piece_index == len(pieces) - 1,
                     }
                 )
+            if unit_kind == "placeholder" and _has_generated_text(block):
+                # The text is a generated announcement, not a span of the source item.
+                source = SourceRef(
+                    source_kind="generated",
+                    source_url=block.source.source_url,
+                    locator=block.source.locator,
+                    attributes={
+                        **block.source.attributes,
+                        **semantic_attributes,
+                        "reason": "announce a non-prose source item that is available for inspection",
+                        "announced_source_kind": block.source.source_kind,
+                    },
+                )
+            else:
+                source = _source_span(block.source, start, end, semantic_attributes)
             units.append(
                 NarrationUnit(
                     id=f"unit-{order:05d}",
@@ -71,11 +89,18 @@ def segment_blocks(
                     text=piece,
                     spoken_text=spoken_text,
                     block_id=block.id,
-                    source=_source_span(block.source, start, end, semantic_attributes),
+                    source=source,
                     warnings=warnings,
                 )
             )
     return units
+
+
+def _has_generated_text(block: Block) -> bool:
+    # Older runs only carry the warning; newer PDF runs also set the attribute.
+    return bool(block.source.attributes.get("generated_placeholder")) or (
+        GENERATED_PLACEHOLDER_WARNING in block.warnings
+    )
 
 
 def _is_footnote_body(block: Block) -> bool:
@@ -105,8 +130,8 @@ def _sentence_spans(text: str, segmenter: pysbd.Segmenter) -> list[tuple[str, in
 def _spoken_text(source_text: str) -> tuple[str, list[str]]:
     spoken = source_text.strip()
     warnings: list[str] = []
-    if "↩︎" in spoken:
-        spoken = spoken.replace("↩︎", "").rstrip()
+    if TRAILING_BACKLINKS.search(spoken):
+        spoken = TRAILING_BACKLINKS.sub("", spoken)
         warnings.append("footnote navigation backlink retained in source text but omitted from speech")
     if RAW_URL.search(spoken):
         def replace_url(match: re.Match[str]) -> str:
