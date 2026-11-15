@@ -190,6 +190,11 @@ def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]
     bare bullet, number, or footnote backlink is kept as ``item_marker`` (with its
     links) on the next block instead of becoming a spoken unit. Tables are atomic,
     so text inside them is emitted once.
+
+    Blocks inside a split quote record ``quote_container`` (the quote's locator), and
+    paragraphs there become ``quote`` blocks, so a multi-paragraph quotation stays
+    distinct from the author's prose. Blocks inside a split list item record
+    ``item_container`` so a multi-paragraph footnote can be recognized as one note.
     """
     parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
     root = etree.fromstring(xml.encode("utf-8"), parser=parser)
@@ -197,6 +202,10 @@ def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]
     title = root.get("title")
     blocks: list[Block] = []
     pending_markers: list[tuple[str, list[Any]]] = []
+    open_containers: list[tuple[str, str]] = []
+
+    def innermost(container_name: str) -> str | None:
+        return next((path for name, path in reversed(open_containers) if name == container_name), None)
 
     def is_item_marker(text: str, nodes: list[Any]) -> bool:
         if LIST_MARKER.fullmatch(text):
@@ -223,6 +232,14 @@ def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]
         if kind == "image" and attributes.get("src"):
             attributes["src"] = urljoin(source_url, attributes["src"])
         attributes.update(extra_attributes or {})
+        quote_path = innermost("quote")
+        if quote_path:
+            attributes["quote_container"] = quote_path
+            if kind == "paragraph":
+                kind = "quote"
+        item_path = innermost("item")
+        if item_path:
+            attributes["item_container"] = item_path
         order = len(blocks)
         blocks.append(
             Block(
@@ -258,21 +275,25 @@ def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]
             append_block(element, TAG_KINDS[name], text, nodes, {"container_segment": segment})
             segment += 1
 
-        for event, text, node in _content_events(element):
-            if event == "block":
-                flush()
-                visit(node)
-            else:
-                parts.append(text)
-                if node is not None:
-                    link_nodes.append(node)
-        flush()
-        if pending_markers:
-            # A marker with no following block is still source text; keep it as a block.
-            marker = " ".join(marker for marker, _ in pending_markers)
-            nodes = [node for _, marker_nodes in pending_markers for node in marker_nodes]
-            pending_markers.clear()
-            append_block(element, TAG_KINDS[name], marker, nodes, {"container_segment": segment})
+        open_containers.append((name, tree.getpath(element)))
+        try:
+            for event, text, node in _content_events(element):
+                if event == "block":
+                    flush()
+                    visit(node)
+                else:
+                    parts.append(text)
+                    if node is not None:
+                        link_nodes.append(node)
+            flush()
+            if pending_markers:
+                # A marker with no following block is still source text; keep it as a block.
+                marker = " ".join(marker for marker, _ in pending_markers)
+                nodes = [node for _, marker_nodes in pending_markers for node in marker_nodes]
+                pending_markers.clear()
+                append_block(element, TAG_KINDS[name], marker, nodes, {"container_segment": segment})
+        finally:
+            open_containers.pop()
 
     def visit(element: Any) -> None:
         name = _localname(element)

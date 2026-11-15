@@ -102,6 +102,45 @@ def test_footnote_body_is_quiet_and_marked_for_on_demand_display() -> None:
     assert block.source.attributes["reference_label"] == "6"
 
 
+def test_quotation_boundaries_span_every_block_of_one_quote() -> None:
+    xml = (
+        "<doc><quote><p>First paragraph. Still quoted.</p>"
+        "<list><item>A quoted item.</item></list></quote><p>The author resumes.</p></doc>"
+    )
+    _, blocks = blocks_from_xml(xml, "https://example.test/article")
+
+    units = segment_blocks(blocks)
+
+    assert [
+        (unit.source.attributes.get("quotation_start"), unit.source.attributes.get("quotation_end"))
+        for unit in units
+    ] == [(True, False), (False, False), (False, True), (None, None)]
+
+
+def test_lesswrong_style_footnotes_are_quiet_and_numbered_from_body_links() -> None:
+    xml = (
+        "<doc><p>A claim.<hi rend='#sup'><ref target='https://example.test#fnabc'>[1]</ref></hi></p>"
+        "<list><item><hi rend='#sup'><ref target='https://example.test#fnrefabc'>^</ref></hi>"
+        "<p>First note paragraph.</p><p>Second note paragraph.</p></item></list></doc>"
+    )
+    _, blocks = blocks_from_xml(xml, "https://example.test/article")
+
+    units = segment_blocks(blocks)
+
+    assert [unit.text for unit in units] == ["A claim.[1]"]
+    notes = [block.source.attributes for block in blocks[1:]]
+    assert [note["narration_disposition"] for note in notes] == ["on_demand", "on_demand"]
+    assert [note["reference_label"] for note in notes] == ["1", "1"]
+    assert [note.get("reference_continuation", False) for note in notes] == [False, True]
+
+
+def test_caret_link_without_footnote_target_is_narrated() -> None:
+    block = make_block("A list item.", kind="list_item")
+    block.source.attributes["links"] = [{"text": "^", "url": "https://example.test/top"}]
+
+    assert [unit.text for unit in segment_blocks([block])] == ["A list item."]
+
+
 def test_web_block_preserves_links_for_inspection() -> None:
     xml = (
         '<doc title="Example"><p>Read <ref target="/paper">the paper</ref> '

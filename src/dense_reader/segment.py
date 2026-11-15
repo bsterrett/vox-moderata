@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 import pysbd
 
@@ -15,6 +16,10 @@ SUFFIX_ONLY = re.compile(rf"^(?:[.?!,;:'\"”’]+|\[\d+\]|(?:{BACKLINK}\d*\s*)+
 TRAILING_BACKLINKS = re.compile(rf"(?:\s*{BACKLINK}\d*)+\s*$")
 RAW_URL = re.compile(r"https?://[^\s)\]}]+")
 FOOTNOTE_LABEL = re.compile(r"^\s*(\d+)\b")
+# Link text of a footnote's "back to the reference" link: "↩︎", "↩︎2", or LessWrong's "^".
+BACKLINK_TEXT = re.compile(rf"^(?:\^|(?:{BACKLINK}\d*\s*)+)$")
+# Link text of an in-body note reference such as "4" or "[1]".
+NOTE_REFERENCE_TEXT = re.compile(r"^\[?(\d{1,3}|[a-z])\]?$", re.IGNORECASE)
 
 
 def segment_blocks(
@@ -26,17 +31,22 @@ def segment_blocks(
     segmenter = pysbd.Segmenter(language=language, clean=False, char_span=True)
     units: list[NarrationUnit] = []
     image_ocr = image_ocr or {}
+    footnotes = _footnote_bodies(blocks)
+    note_labels = _note_reference_labels(blocks)
 
     for block in blocks:
-        if _is_footnote_body(block):
+        if block.id in footnotes:
+            note_id, continuation = footnotes[block.id]
             label_match = FOOTNOTE_LABEL.match(block.text)
             block.source.attributes.update(
                 {
                     "narration_disposition": "on_demand",
                     "reference_kind": "footnote",
-                    "reference_label": label_match.group(1) if label_match else None,
+                    "reference_label": label_match.group(1) if label_match else note_labels.get(note_id),
                 }
             )
+            if continuation:
+                block.source.attributes["reference_continuation"] = True
             continue
         if block.kind == "heading":
             pieces = [(block.text, 0, len(block.text))]
@@ -58,7 +68,8 @@ def segment_blocks(
             order = len(units)
             spoken_text, warnings = _spoken_text(piece)
             semantic_attributes: dict[str, object] = {"block_kind": block.kind}
-            if block.kind == "quote":
+            if block.kind == "quote" or "quote_container" in block.source.attributes:
+                # Boundaries are per block here and widened to the whole quotation below.
                 semantic_attributes.update(
                     {
                         "quotation_scope": "block",
@@ -93,7 +104,80 @@ def segment_blocks(
                     warnings=warnings,
                 )
             )
+    _mark_quotation_boundaries(units)
     return units
+
+
+def _mark_quotation_boundaries(units: list[NarrationUnit]) -> None:
+    """Mark start and end once per multi-block quotation rather than once per paragraph."""
+    quotations: dict[str, list[NarrationUnit]] = {}
+    for unit in units:
+        container = unit.source.attributes.get("quote_container")
+        if container and unit.source.attributes.get("quotation_scope") == "block":
+            quotations.setdefault(str(container), []).append(unit)
+    for quotation in quotations.values():
+        for position, unit in enumerate(quotation):
+            unit.source.attributes["quotation_start"] = position == 0
+            unit.source.attributes["quotation_end"] = position == len(quotation) - 1
+
+
+def _fragment_id(url: str, prefix: str) -> str | None:
+    """Return the note identifier from a "#fn…"/"#fnref…" fragment, or None if it has no such prefix."""
+    fragment = urlsplit(url).fragment.casefold()
+    if not fragment.startswith(prefix):
+        return None
+    return fragment[len(prefix) :].lstrip(":")
+
+
+def _footnote_bodies(blocks: list[Block]) -> dict[str, tuple[str, bool]]:
+    """Map footnote-body block IDs to (note identifier, is_continuation).
+
+    A footnote body is a list item, or a block from a split list item, that links
+    back to its reference. Other blocks from the same list item belong to that note.
+    """
+    footnotes: dict[str, tuple[str, bool]] = {}
+    containers: dict[str, str] = {}
+    for block in blocks:
+        note_id = _footnote_backlink_id(block)
+        if note_id is None:
+            continue
+        footnotes[block.id] = (note_id, False)
+        container = block.source.attributes.get("item_container")
+        if container:
+            containers.setdefault(str(container), note_id)
+    for block in blocks:
+        container = block.source.attributes.get("item_container")
+        if block.id not in footnotes and container and str(container) in containers:
+            footnotes[block.id] = (containers[str(container)], True)
+    return footnotes
+
+
+def _footnote_backlink_id(block: Block) -> str | None:
+    attributes = block.source.attributes
+    if block.kind != "list_item" and "item_marker" not in attributes:
+        return None
+    for link in attributes.get("links", []):
+        if not BACKLINK_TEXT.fullmatch(str(link.get("text") or "").strip()):
+            continue
+        note_id = _fragment_id(str(link.get("url") or ""), "fnref")
+        if note_id is not None:
+            return note_id
+    return None
+
+
+def _note_reference_labels(blocks: list[Block]) -> dict[str, str]:
+    """Map note identifiers to the label used where the body text references them."""
+    labels: dict[str, str] = {}
+    for block in blocks:
+        for link in block.source.attributes.get("links", []):
+            url = str(link.get("url") or "")
+            if _fragment_id(url, "fnref") is not None:
+                continue
+            note_id = _fragment_id(url, "fn")
+            match = NOTE_REFERENCE_TEXT.fullmatch(str(link.get("text") or "").strip())
+            if note_id is not None and match:
+                labels.setdefault(note_id, match.group(1))
+    return labels
 
 
 def _has_generated_text(block: Block) -> bool:
@@ -101,17 +185,6 @@ def _has_generated_text(block: Block) -> bool:
     return bool(block.source.attributes.get("generated_placeholder")) or (
         GENERATED_PLACEHOLDER_WARNING in block.warnings
     )
-
-
-def _is_footnote_body(block: Block) -> bool:
-    if block.kind != "list_item":
-        return False
-    for link in block.source.attributes.get("links", []):
-        text = str(link.get("text") or "")
-        url = str(link.get("url") or "").casefold()
-        if "↩" in text and "#fnref:" in url:
-            return True
-    return False
 
 
 def _sentence_spans(text: str, segmenter: pysbd.Segmenter) -> list[tuple[str, int, int]]:

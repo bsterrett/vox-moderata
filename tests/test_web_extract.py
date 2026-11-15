@@ -99,11 +99,37 @@ def test_table_text_is_emitted_once() -> None:
     assert kinds_and_texts(xml) == [("table", "Cell text")]
 
 
-def test_block_quote_paragraphs_keep_their_order() -> None:
+def test_multi_paragraph_quote_stays_a_quotation() -> None:
     xml = "<doc><quote><p>First quoted.</p><p>Second quoted.</p></quote><p>After.</p></doc>"
+    _, blocks = blocks_from_xml(xml, URL)
 
-    assert kinds_and_texts(xml) == [
-        ("paragraph", "First quoted."),
-        ("paragraph", "Second quoted."),
+    assert [(block.kind, block.text) for block in blocks] == [
+        ("quote", "First quoted."),
+        ("quote", "Second quoted."),
         ("paragraph", "After."),
+    ]
+    containers = [block.source.attributes.get("quote_container") for block in blocks]
+    assert containers[0] == containers[1] == "/doc/quote"
+    assert containers[2] is None
+
+
+def test_list_inside_quote_keeps_list_structure_and_quote_membership() -> None:
+    xml = "<doc><quote><p>Intro:</p><list><item>One.</item><item>Two.</item></list></quote></doc>"
+    _, blocks = blocks_from_xml(xml, URL)
+
+    assert [(block.kind, block.text) for block in blocks] == [
+        ("quote", "Intro:"),
+        ("list_item", "One."),
+        ("list_item", "Two."),
+    ]
+    assert {block.source.attributes["quote_container"] for block in blocks} == {"/doc/quote"}
+
+
+def test_split_list_item_records_its_container_on_every_block() -> None:
+    xml = "<doc><list><item>•<p>First paragraph.</p><p>Second paragraph.</p></item></list></doc>"
+    _, blocks = blocks_from_xml(xml, URL)
+
+    assert [block.source.attributes["item_container"] for block in blocks] == [
+        "/doc/list/item",
+        "/doc/list/item",
     ]

@@ -144,9 +144,10 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     const details = document.createElement('details');
     details.className = 'reference';
     const summary = document.createElement('summary');
-    summary.textContent = attrs.reference_kind === 'footnote'
+    const label = attrs.reference_kind === 'footnote'
       ? `Footnote ${attrs.reference_label || ''}`.trim()
       : 'Reference material';
+    summary.textContent = attrs.reference_continuation ? `${label} (continued)` : label;
     const content = document.createElement('p');
     content.textContent = block.text;
     details.append(summary, content);
