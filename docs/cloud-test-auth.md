@@ -14,8 +14,9 @@
 
 ## AWS role configuration
 
-The role is configured locally with an ignored AWS config file. A safe template
-is committed at
+The role is configured locally in `.aws/config` at the project root, which is
+ignored by version control and kept apart from the disposable `runs/` output. A
+safe template is committed at
 [`config/aws-role-profile.example`](../config/aws-role-profile.example):
 
 ```ini
@@ -39,10 +40,11 @@ Both use `Resource: "*"` because these Polly API operations do not support
 resource-level IAM restrictions. The local adapter separately enforces a caller-
 supplied cost cap before contacting Polly.
 
-The completed execution can be reproduced with:
+`synthesize-polly-sample` uses the `dense-reader-polly` profile by default. The
+completed execution can be reproduced with:
 
 ```powershell
-$env:AWS_CONFIG_FILE = Join-Path (Get-Location) 'runs\aws-config'
+$env:AWS_CONFIG_FILE = Join-Path (Get-Location) '.aws\config'
 uv run dense-reader synthesize-polly-sample `
   --profile dense-reader-polly `
   --region us-west-2 `

@@ -26,8 +26,10 @@ Initial listening policy:
 
 - Do not read the table of contents during normal article playback.
 - Announce section headings.
-- Defer footnote narration until the end of the containing sentence, with a short
-  cue that it is a note. Make footnotes skippable in the later player.
+- Keep footnotes quiet: do not speak confirmed note markers, keep footnote bodies
+  out of linear narration, and make each note's exact text available on demand
+  (decision 2026-11-14, “Keep references quiet and use an interruptible table
+  pause”, which replaced the earlier end-of-sentence footnote cue).
 - Do not narrate raw URLs; preserve them for inspection.
 
 ## A critical look at Lean4

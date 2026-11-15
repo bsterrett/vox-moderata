@@ -39,6 +39,13 @@ reinterpret the document to compensate for missing structure.
 Every transformation records the original, replacement, reason, rule, and source
 offset when available. Generated artifacts remain disposable spike formats.
 
+Scope as of this spike: these rules run only over the 20-item listening sample
+through `prepare-narration-sample`. The per-document SAPI players still speak the
+segmenter's output, so citation removal, note-marker deferral, and dense-table
+announcements are not yet applied there. Footnote bodies are the exception: the
+segmenter itself marks them for on-demand display. Connecting this stage to the
+main pipeline is an open implementation step.
+
 ## Verification
 
 The automated suite covers source preservation, multiplier counterexamples,
