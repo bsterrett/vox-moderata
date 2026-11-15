@@ -17,10 +17,13 @@ from .narration_comparison import write_narration_comparison
 from .narration_review import build_narration_review
 from .ocr import ocr_document_images
 from .pdf_extract import blocks_from_docling, convert_pdf, write_pdf_summary
+from .player import write_player
 from .polly import DEFAULT_NEURAL_PRICE_PER_MILLION_USD, estimate_polly_cost, synthesize_polly_sample
 from .report import write_document
 from .sample import build_listening_sample
 from .sapi import synthesize_sapi
+from .section_tracks import build_section_tracks
+from .serve import home_network_addresses, make_server
 from .segment import segment_blocks
 from .web_extract import blocks_from_xml, extract_variants, title_from_html
 
@@ -177,6 +180,20 @@ def build_parser() -> argparse.ArgumentParser:
     speech_parser.add_argument("--rate", type=int, default=0)
     speech_parser.add_argument("--limit", type=int)
     speech_parser.add_argument("--force", action="store_true")
+
+    player_parser = subparsers.add_parser(
+        "build-player",
+        help="Rebuild section tracks and player.html from a run's existing audio",
+    )
+    player_parser.add_argument("--run-dir", type=Path, required=True)
+
+    serve_parser = subparsers.add_parser(
+        "serve",
+        help="Serve a run's player to devices on the home network for phone testing",
+    )
+    serve_parser.add_argument("--run-dir", type=Path, required=True)
+    serve_parser.add_argument("--host", default="0.0.0.0")
+    serve_parser.add_argument("--port", type=int, default=8765)
 
     compare_parser = subparsers.add_parser(
         "compare-runs", help="Compare the extracted structure of two existing runs"
@@ -335,6 +352,28 @@ def main() -> None:
             f"{manifest['total_duration_seconds']:.1f} seconds, "
             f"voice={manifest['engine']['voice_name']}"
         )
+        return
+
+    if args.command == "build-player":
+        document = load_run_document(args.run_dir)
+        manifest = json.loads((args.run_dir / "audio" / "manifest.json").read_text(encoding="utf-8"))
+        tracks = build_section_tracks(manifest, args.run_dir)
+        write_player(document, manifest, args.run_dir, section_tracks=tracks)
+        print(f"{len(tracks['sections'])} section tracks; {args.run_dir / 'player.html'}")
+        return
+
+    if args.command == "serve":
+        server = make_server(args.run_dir, args.host, args.port)
+        print(f"Serving {args.run_dir} to the home network. Open on the phone (most likely first):", flush=True)
+        for address in home_network_addresses() or ["<this computer's Wi-Fi address>"]:
+            print(f"  http://{address}:{args.port}/player.html", flush=True)
+        print("Press Ctrl+C to stop.", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
         return
 
     if args.command == "compare-runs":

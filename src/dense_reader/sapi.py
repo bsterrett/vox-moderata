@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .models import SpikeDocument
 from .player import write_player
+from .section_tracks import build_section_tracks
 
 
 def _text_hash(text: str) -> str:
@@ -175,5 +176,5 @@ def synthesize_sapi(
         ),
         encoding="utf-8",
     )
-    write_player(document, manifest, run_dir)
+    write_player(document, manifest, run_dir, section_tracks=build_section_tracks(manifest, run_dir))
     return manifest

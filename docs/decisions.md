@@ -51,6 +51,9 @@ for the structure-aware player because comprehension, not passive completion, is
 the product's distinguishing goal. The local pipeline should retain individual
 sentence audio units so both modes remain possible.
 
+(Superseded in part by “Give the two progression modes equal standing” below:
+there is no default mode.)
+
 ### 2026-11-13 — Use a provisional semantic control mapping
 
 For the player and any browser or operating-system media controls:
@@ -222,7 +225,9 @@ two-second pause in continuous mode, and then playback should continue. During
 the pause, the ordinary play/pause control cancels automatic continuation so the
 reader can inspect the visible table. The duration is intentionally tunable and
 does not belong to a speech provider. (The eyes-free decision below makes two
-seconds likely too short; the behavior is listed as open.)
+seconds likely too short. The owner has since chosen to continue after a pause
+rather than wait for Play; the lock-screen test below makes the length a 2, 6, or
+10 second setting played as real silence.)
 
 Alternatives considered: reading citations inline, announcing them briefly
 (“citation available”), and reading footnotes at the end of the containing
@@ -352,6 +357,71 @@ Consequences: role setup is complete. No hosting or speech was created. Full
 deployment validation and grants for services with generated resource IDs remain
 deferred until hosting is deliberately provisioned.
 
+### 2026-11-14 — Give the two progression modes equal standing
+
+Continuous playback and stopping after each sentence are equal modes with no
+default. The player remembers the last mode used for each document and offers a
+large one-tap switch. This supersedes the provisional stop-after-sentence default
+in “Provide two switchable sentence progression modes”.
+
+Reasons: the owner expects to switch between the modes while listening to most
+documents and doubts any document will be heard entirely one sentence at a time.
+
+Alternatives considered: keeping stop-after-sentence as the default; making
+continuous the default.
+
+Consequences: websites cannot add custom buttons to the Android lock screen, so
+switching modes requires the screen. The standard lock-screen controls follow the
+provisional control mapping in either mode.
+
+### 2026-11-14 — Test lock-screen listening on the phone before hosting
+
+Before any hosting work, run a phone test (Phase 0) with no AWS use and no
+spending. Lean4 is re-fetched, re-segmented, and voiced with the free Zira voice.
+The existing local player gains Media Session lock-screen controls (play/pause,
+previous, next, and the current sentence as the track title) using the
+provisional control mapping unchanged, and is served from the owner's computer
+over home Wi-Fi. Two audio formats are compared:
+
+- A: one file per sentence, as before;
+- B: one track per section, with at least half a second of silence between
+  sentences so stopping after a sentence lands in silence.
+
+In continuous mode, a table announcement is followed by real silence of 2, 6, or
+10 seconds, chosen in the player, and playback then continues; pausing during the
+silence stops there. This replaces the earlier two-second timer, which a locked
+phone may delay.
+
+Reasons: whether Chrome on the owner's Pixel keeps lock-screen controls through
+short clips and long sentence-mode stops is the riskiest open question, and it
+needs none of the hosted pieces. Chrome is reported to skip its media
+notification for very short media, and many sentences are only a few seconds
+long.
+
+Alternatives considered: building the private hosted version first and testing
+the phone at the end (the first version of the spike plan); native Android first.
+
+Consequences: the results choose the audio format, the table gap length, and
+whether the control mapping holds, and they give early evidence on web versus
+native. Hosting work waits for them. No Polly spending is involved.
+
+### 2026-11-14 — Record listening-policy answers that are not yet built
+
+The owner answered several policy questions ahead of the work that needs them:
+
+- A paper's reference list, author block, or appendix transcript gets one short
+  announcement, such as “References, 88 entries, skipped”. Appendices are
+  announced and can be skipped.
+- Generated material, such as an AI reading of an equation, is marked on screen
+  only. There is no audio indicator for now; an unobtrusive tone might be tried
+  later.
+- Adding documents from the phone and offline downloads are wanted eventually but
+  are not part of the next spikes.
+
+Reasons: recording the answers now keeps later work from re-asking them.
+Alternatives: none seriously considered. Consequences: none of this is
+implemented yet.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -373,8 +443,8 @@ deferred until hosting is deliberately provisioned.
 - When deferred annotation and comprehension features should be reconsidered
 - Whether later cloud audio generation works on whole documents or just ahead of
   the reading position; the first hosted slice uses locally prepared audio
-- Eyes-free handling of inspection content: how long the table pause lasts or
-  whether playback waits, and what the announcement says
+- Eyes-free handling of inspection content: how long the table pause lasts
+  (being tested at 2, 6, and 10 seconds) and what the announcement says
 - Which AI model produces narration aids, when it runs, and how its output is
   reviewed
 - Whether blocks and prepared narration share one disposition field (see

@@ -14,6 +14,7 @@ import pytest
 from dense_reader.capture import installed_browser
 from dense_reader.models import Block, NarrationUnit, SourceRef, SpikeDocument
 from dense_reader.player import NAVIGATION_JS, write_player
+from dense_reader.section_tracks import build_section_tracks
 
 BROWSER = installed_browser()
 pytestmark = pytest.mark.skipif(BROWSER is None, reason="needs an installed Edge or Chrome")
@@ -24,7 +25,11 @@ def browser():
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
-        launched = playwright.chromium.launch(executable_path=str(BROWSER), headless=True)
+        launched = playwright.chromium.launch(
+            executable_path=str(BROWSER),
+            headless=True,
+            args=["--autoplay-policy=no-user-gesture-required"],
+        )
         yield launched
         launched.close()
 
@@ -64,7 +69,7 @@ def load(index: int, autoplay: bool) -> dict:
 def test_stop_mode_stops_at_each_sentence_and_play_moves_on(navigation) -> None:
     ended, play = run(navigation, [{"type": "ended"}, {"type": "togglePlay", "audioPaused": True}])
 
-    assert ended == {"index": 0, "stopped": True, "pending": False, "effects": []}
+    assert ended == {"index": 0, "stopped": True, "pending": False, "effects": [{"type": "stoppedAtBoundary"}]}
     assert play["effects"] == [load(1, True)]
     assert play["stopped"] is False
 
@@ -177,7 +182,7 @@ def test_navigation_stays_inside_the_document(navigation) -> None:
     )
 
     assert at_end[0]["effects"] == [load(4, False)]
-    assert at_end[1] == {"index": 4, "stopped": True, "pending": False, "effects": []}
+    assert at_end[1] == {"index": 4, "stopped": True, "pending": False, "effects": [{"type": "stoppedAtBoundary"}]}
     assert at_start[1]["effects"] == [load(0, True)]
 
 
@@ -197,7 +202,7 @@ def _silent_wav(path: Path, seconds: float = 0.3) -> None:
         audio.writeframes(b"\x00\x00" * int(8000 * seconds))
 
 
-def _player(tmp_path: Path) -> Path:
+def _player(tmp_path: Path, *, tracks: bool = False) -> Path:
     source = SourceRef(source_kind="html", source_url="https://example.test/article", locator="/doc/p[1]")
     texts = ["First sentence.", "A dense table is available for inspection.", "Third sentence."]
     blocks = [Block(id=f"block-{i}", order=i, kind="paragraph", text=text, source=source) for i, text in enumerate(texts)]
@@ -225,7 +230,8 @@ def _player(tmp_path: Path) -> Path:
         blocks=blocks,
         narration_units=[NarrationUnit(id=u["unit_id"], order=i, kind="sentence", text=u["text"], spoken_text=u["text"], block_id=u["block_id"], source=source) for i, u in enumerate(units)],
     )
-    write_player(document, {"units": units}, tmp_path)
+    section_tracks = build_section_tracks({"units": units}, tmp_path) if tracks else None
+    write_player(document, {"units": units}, tmp_path, section_tracks=section_tracks)
     return tmp_path / "player.html"
 
 
@@ -242,16 +248,21 @@ def test_player_page_wires_controls_to_navigation(browser, tmp_path) -> None:
     page.locator("#next").click()
     assert active() == "1"
 
-    # Continuous mode: the table unit's pause announces the wait; Play cancels it.
-    page.locator("#mode").select_option("continuous")
+    # Continuous mode: the table unit's pause announces the reader's chosen gap
+    # (6 seconds unless changed); Play cancels it. Without section tracks there is
+    # no silent gap file, so the page falls back to a timer.
+    assert page.locator("#mode").get_attribute("data-mode") == "manual"
+    page.locator("#mode").click()
+    assert page.locator("#mode").get_attribute("data-mode") == "continuous"
+    assert page.locator("#format").input_value() == "A"
     page.locator("#audio").evaluate("audio => audio.dispatchEvent(new Event('ended'))")
-    assert "continuing in 30 seconds" in page.locator("#status").inner_text()
+    assert "continuing in 6 seconds" in page.locator("#status").inner_text()
     page.locator("#play").click()
     assert page.locator("#status").inner_text().startswith("Paused after")
     assert active() == "1"
 
     # Stop-each-sentence mode: after a sentence ends, Play moves to the next one.
-    page.locator("#mode").select_option("manual")
+    page.locator("#mode").click()
     page.locator("#play").click()
     assert active() == "2"
 
@@ -261,6 +272,151 @@ def test_player_page_wires_controls_to_navigation(browser, tmp_path) -> None:
 
     page.reload()
     assert active() == "1"
-    assert page.locator("#mode").input_value() == "manual"
+    assert page.locator("#mode").get_attribute("data-mode") == "manual"
+    assert not errors, errors
+    page.close()
+
+
+RECORD_MEDIA_ACTIONS = """
+window.__mediaActions = {};
+if (navigator.mediaSession) {
+  const original = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+  navigator.mediaSession.setActionHandler = (action, handler) => {
+    window.__mediaActions[action] = handler;
+    return original(action, handler);
+  };
+}
+"""
+
+
+def _open(browser, path: Path):
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(RECORD_MEDIA_ACTIONS)
+    page.goto(path.as_uri())
+    page.wait_for_function("document.querySelector('#audio').readyState >= 1")
+    return page, errors
+
+
+def _active(page) -> str | None:
+    return page.locator(".passage.active").get_attribute("data-index")
+
+
+def _seek(page, seconds: float) -> None:
+    """Move the playhead; the browser then fires the timeupdate the page listens to."""
+    page.locator("#audio").evaluate(
+        """(audio, seconds) => new Promise((resolve) => {
+            audio.addEventListener('timeupdate', resolve, { once: true });
+            audio.currentTime = seconds;
+        })""",
+        seconds,
+    )
+
+
+def _wait_for_status(page, text: str) -> None:
+    page.wait_for_function("(text) => document.querySelector('#status').textContent.includes(text)", arg=text)
+
+
+def test_section_tracks_stop_after_speech_and_bake_the_table_gap(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    audio = page.locator("#audio")
+
+    # Format B is chosen when tracks exist. One section; the table unit (1) is
+    # followed by the reader's 6-second gap: offsets are [0, .3, .8], [.8, 1.1, 7.1],
+    # [7.1, 7.4, 7.9].
+    assert page.locator("#format").input_value() == "B"
+    assert "-6-" in audio.evaluate("audio => audio.src")
+    page.locator("#next").click()
+    assert _active(page) == "1"
+    assert audio.evaluate("audio => audio.currentTime") == pytest.approx(0.8, abs=0.01)
+
+    # Stop-each-sentence: reaching the end of speech pauses inside the silence.
+    _seek(page, 1.12)
+    _wait_for_status(page, "Paused after")
+    assert audio.evaluate("audio => audio.paused")
+    assert _active(page) == "1"
+
+    # Continuous: the table gap is silence in the track, then playback moves on
+    # without seeking.
+    page.locator("#mode").click()
+    page.locator('.passage[data-index="1"]').click()
+    _seek(page, 1.12)
+    _wait_for_status(page, "continuing in 6 seconds")
+    audio.evaluate("audio => { audio.seekCount = 0; audio.addEventListener('seeking', () => { audio.seekCount += 1; }); }")
+    _seek(page, 7.08)
+    assert _active(page) == "2"
+    assert audio.evaluate("audio => audio.seekCount") == 1  # only the test's own seek
+
+    # Pausing during the gap stops there.
+    page.locator('.passage[data-index="1"]').click()
+    _seek(page, 1.12)
+    _wait_for_status(page, "continuing in 6 seconds")
+    page.locator("#play").click()
+    _wait_for_status(page, "Paused after")
+    _seek(page, 7.08)
+    assert _active(page) == "1"
+
+    # A different gap length switches to that track variant.
+    page.locator("#gap").select_option("10")
+    assert "-10-" in audio.evaluate("audio => audio.src")
+    assert not errors, errors
+    page.close()
+
+
+def test_sentence_files_play_the_table_gap_as_silent_audio(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    audio = page.locator("#audio")
+    page.locator("#format").select_option("A")
+    page.locator("#mode").click()
+    page.locator('.passage[data-index="1"]').click()
+    assert audio.evaluate("audio => audio.src").endswith("unit-1.wav")
+
+    audio.evaluate("audio => audio.dispatchEvent(new Event('ended'))")
+    assert audio.evaluate("audio => audio.src").endswith("gap-6s.wav")
+    assert "continuing in 6 seconds" in page.locator("#status").inner_text()
+    audio.evaluate("audio => audio.dispatchEvent(new Event('ended'))")
+    assert _active(page) == "2"
+    assert audio.evaluate("audio => audio.src").endswith("unit-2.wav")
+    assert not errors, errors
+    page.close()
+
+
+def test_lock_screen_actions_follow_the_control_mapping(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    if not page.evaluate("'mediaSession' in navigator"):
+        pytest.skip("this browser build has no Media Session API")
+
+    def metadata() -> dict:
+        return page.evaluate(
+            "() => ({ title: navigator.mediaSession.metadata.title, album: navigator.mediaSession.metadata.album })"
+        )
+
+    assert page.evaluate("Object.keys(window.__mediaActions).sort()") == ["nexttrack", "pause", "play", "previoustrack"]
+    assert metadata()["title"] == "First sentence."
+
+    page.evaluate("window.__mediaActions.nexttrack()")
+    assert _active(page) == "1"
+    assert metadata() == {
+        "title": "A dense table is available for inspection.",
+        "album": "2 / 3 · Stop after each sentence · B",
+    }
+
+    # Previous restarts the sentence; a second press within two seconds goes back.
+    page.evaluate("window.__mediaActions.previoustrack()")
+    assert _active(page) == "1"
+    page.evaluate("window.__mediaActions.previoustrack()")
+    assert _active(page) == "0"
+
+    # At a stopped sentence boundary, lock-screen Play moves on to the next sentence.
+    page.evaluate("window.__mediaActions.pause()")
+    _seek(page, 0.29)
+    _wait_for_status(page, "Paused after")
+    page.evaluate("window.__mediaActions.play()")
+    assert _active(page) == "1"
+    page.evaluate("window.__mediaActions.pause()")
+
+    page.locator("#mode").click()
+    assert "Continuous" in metadata()["album"]
     assert not errors, errors
     page.close()

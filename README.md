@@ -13,7 +13,8 @@ Product discovery with a working, disposable local spike, built for one
 English-speaking reader who listens eyes-free first. The spike captures public
 webpages and PDFs, preserves source structure and links, OCRs article
 screenshots, emits exact sentence spans, generates sentence-level Windows SAPI
-audio, and builds a mobile-sized local player. No production framework, parser,
+audio, and builds a mobile-sized local player with lock-screen controls that can
+be served to a phone over home Wi-Fi. No production framework, parser,
 OCR engine, speech vendor, cloud provider, or canonical data model has been
 selected. The next deployment target is a hosted web experience usable from the
 same URL on Android and desktop; native Android is a fallback if browser limits
@@ -29,14 +30,20 @@ are in [`docs/research/`](docs/research/).
 
 ## Current focus
 
+Now: the [phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md)
+(Phase 0). The Lean4 player is served from the owner's computer over home Wi-Fi
+and compared on the Pixel in two audio formats, to learn whether Chrome keeps
+sentence-by-sentence lock-screen control before any hosting work. No AWS service
+is used.
+
 Recently finished: the Polly-versus-Zira listening comparison, the narration
 preparation sample, and extraction fixes that stop silent text loss and keep
 quotations and footnotes distinct.
 
-The first hosted version will play documents prepared on the owner's computer,
-with private sign-in and cross-device resume. Local agents should be able to
-provision and change this project's hosting infrastructure using a separate
-builder role. The [first-pass design](docs/first-hosted-version.md) and
+After the phone test, the first hosted version will play documents prepared on
+the owner's computer, with private sign-in and cross-device resume. Local agents
+should be able to provision and change this project's hosting infrastructure
+using a separate builder role. The [first-pass design](docs/first-hosted-version.md) and
 [role specification](docs/aws-builder-role.md) describe the AWS service scope
 and permission boundaries. The [IAM-only setup](docs/aws-builder-setup.md) is
 complete, and the local `dense-reader-builder` profile has been verified. No
@@ -124,6 +131,24 @@ uv run dense-reader build-listening-sample
 uv run dense-reader prepare-narration-sample
 ```
 
+### Test the player on a phone
+
+`synthesize-sapi` also builds format B section tracks. After changing the player
+or the track builder, `build-player --run-dir <run>` rebuilds both from the
+existing audio. To listen on a phone on the same Wi-Fi network:
+
+```powershell
+uv run dense-reader serve --run-dir 'runs\critical-look-at-lean4'
+```
+
+The command prints the address to open on the phone. Windows asks once whether
+Python may accept network connections; allow private networks only. The server
+answers only home-network addresses. The
+[phone test protocol](docs/research/2026-11-14-phone-lock-screen-test.md) lists
+what to check.
+
+### Rebuild after code changes
+
 After changing segmentation code, `resegment-run --run-dir <run>` rebuilds
 narration units from the preserved blocks and OCR without refetching; rerun
 `synthesize-sapi` and `audit-run` afterwards. `reprocess-pdf-run` does the same for
@@ -159,6 +184,7 @@ Each synthesized run contains:
 - `document.spike.json` with ordered blocks, narration units, provenance, and warnings;
 - `review.html` for extraction inspection;
 - `audio/manifest.json` and `audio/playlist.m3u8`;
+- `audio/sections.json` and `audio/sections/`, one track per section (format B);
 - `player.html`, which opens directly in a desktop browser and uses a mobile layout;
 - `audit/audit.json` and `audit/audit.md` for unresolved review items.
 

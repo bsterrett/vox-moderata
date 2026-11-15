@@ -64,8 +64,11 @@ should not change without a decision-log entry.
 
 ## Narration behavior
 
-- **Progression mode:** **stop after each sentence** (`manual`, the provisional
-  default) or **continuous**.
+- **Progression mode:** **stop after each sentence** (`manual`) or
+  **continuous**. Neither is the default.
+- **Audio format A / B:** one audio file per sentence (A), or one track per
+  section with silence between sentences (B). Both are being compared on the
+  phone.
 - **Disposition:** how a unit or block takes part in listening:
   - **speak:** narrated in sequence;
   - **inspect:** announced, then left for the reader to look at, such as a dense

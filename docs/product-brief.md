@@ -88,7 +88,7 @@ A lightweight local player should exercise the product interaction before hosted
 deployment. It should support:
 
 - Switching immediately between continuous playback and stopping at every
-  sentence. Stop-after-sentence is the provisional default.
+  sentence. Neither mode is the default; the player remembers the last one used.
 - Sentence-level replay, previous, and next controls.
 - Highlighting the active sentence and showing nearby links, figures, and
   captions.
