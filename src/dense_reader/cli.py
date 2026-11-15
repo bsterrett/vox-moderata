@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import boto3
@@ -134,6 +135,11 @@ def load_run_document(run_dir: Path) -> SpikeDocument:
     return SpikeDocument.from_dict(payload)
 
 
+def page_relative_dir(directory: Path, page: Path) -> str:
+    """Return ``directory`` as a URL path relative to the folder that will contain ``page``."""
+    return Path(os.path.relpath(directory.resolve(), page.resolve().parent)).as_posix()
+
+
 def load_run_ocr(run_dir: Path) -> dict[str, list[dict]]:
     results: dict[str, list[dict]] = {}
     for path in sorted((run_dir / "ocr").glob("block-*.json")):
@@ -215,7 +221,11 @@ def build_parser() -> argparse.ArgumentParser:
     polly_parser.add_argument(
         "--output-dir", type=Path, default=Path("runs/listening-sample/polly-joanna")
     )
-    polly_parser.add_argument("--profile", default="codex-bootstrap")
+    polly_parser.add_argument(
+        "--profile",
+        default="dense-reader-polly",
+        help="AWS profile for the least-privilege Polly role (see docs/cloud-test-auth.md)",
+    )
     polly_parser.add_argument("--region", default="us-west-2")
     polly_parser.add_argument("--voice", default="Joanna")
     polly_parser.add_argument("--include-speech-marks", action="store_true")
@@ -428,7 +438,13 @@ def main() -> None:
     if args.command == "build-listening-comparison":
         sample = json.loads(args.sample.read_text(encoding="utf-8"))
         polly_manifest = json.loads(args.polly_manifest.read_text(encoding="utf-8"))
-        write_listening_comparison(sample, polly_manifest, args.output)
+        write_listening_comparison(
+            sample,
+            polly_manifest,
+            args.output,
+            local_audio_prefix=page_relative_dir(args.sample.parent, args.output),
+            polly_audio_prefix=page_relative_dir(args.polly_manifest.parent, args.output),
+        )
         print(args.output)
         return
 
@@ -457,6 +473,8 @@ def main() -> None:
             json.loads(args.original_manifest.read_text(encoding="utf-8")),
             json.loads(args.revised_manifest.read_text(encoding="utf-8")),
             args.output,
+            original_audio_prefix=page_relative_dir(args.original_manifest.parent, args.output),
+            revised_audio_prefix=page_relative_dir(args.revised_manifest.parent, args.output),
         )
         print(args.output)
         return

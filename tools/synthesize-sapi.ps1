@@ -6,7 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
 
-$plan = Get-Content -Raw -LiteralPath $PlanJson | ConvertFrom-Json
+# The plan is UTF-8 without a BOM; Windows PowerShell 5.1 would otherwise read it as ANSI.
+$plan = Get-Content -Raw -Encoding UTF8 -LiteralPath $PlanJson | ConvertFrom-Json
 $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
 try {
     if ($plan.voice) {

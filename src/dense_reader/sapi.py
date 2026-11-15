@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -29,10 +30,19 @@ def _synthesis_hash(text: str, voice: str, rate: int) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
+def _powershell_executable() -> str:
+    """Prefer PowerShell 7 when installed; Windows PowerShell ships with every Windows install."""
+    for name in ("pwsh.exe", "powershell.exe"):
+        path = shutil.which(name)
+        if path:
+            return path
+    raise RuntimeError("Neither pwsh.exe nor powershell.exe is available on PATH")
+
+
 def _resolve_voice(requested_voice: str | None, tools_dir: Path) -> str:
     result = subprocess.run(
         [
-            "pwsh.exe",
+            _powershell_executable(),
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -102,7 +112,7 @@ def synthesize_sapi(
 
     script_path = tools_dir / "synthesize-sapi.ps1"
     command = [
-        "pwsh.exe",
+        _powershell_executable(),
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",

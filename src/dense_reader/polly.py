@@ -54,6 +54,19 @@ def _read_stream(response: dict[str, Any]) -> bytes:
             close()
 
 
+def _cached_output(
+    output_dir: Path,
+    recorded_name: str | None,
+    synthesis_hash: str,
+    suffix: str,
+) -> Path | None:
+    """Find an existing output for a synthesis identity, whatever sample ID it was saved under."""
+    if recorded_name and (output_dir / recorded_name).is_file():
+        return output_dir / recorded_name
+    matches = sorted(output_dir.glob(f"*-{synthesis_hash[:12]}{suffix}"))
+    return matches[0] if matches else None
+
+
 def _request_id(response: dict[str, Any]) -> str | None:
     return response.get("ResponseMetadata", {}).get("RequestId")
 
@@ -103,9 +116,14 @@ def synthesize_polly_sample(
             include_speech_marks=include_speech_marks,
         )
         stem = f"{item['sample_id']}-{synthesis_hash[:12]}"
-        audio_path = output_dir / f"{stem}.mp3"
-        marks_path = output_dir / f"{stem}.marks.jsonl"
         previous_item = previous_by_hash.get(synthesis_hash, {})
+        # Reuse outputs by synthesis identity even if the sample was renumbered.
+        audio_path = _cached_output(
+            output_dir, previous_item.get("audio_path"), synthesis_hash, ".mp3"
+        ) or output_dir / f"{stem}.mp3"
+        marks_path = _cached_output(
+            output_dir, previous_item.get("speech_marks_path"), synthesis_hash, ".marks.jsonl"
+        ) or output_dir / f"{stem}.marks.jsonl"
         audio_request_id = previous_item.get("audio_request_id")
         marks_request_id = previous_item.get("speech_marks_request_id")
 

@@ -312,6 +312,7 @@ dependencies = [
     { name = "onnxruntime" },
     { name = "playwright" },
     { name = "pysbd" },
+    { name = "rapidocr" },
     { name = "trafilatura" },
 ]
 
@@ -330,6 +331,7 @@ requires-dist = [
     { name = "onnxruntime", specifier = ">=1.20,<2" },
     { name = "playwright", specifier = ">=1.55,<2" },
     { name = "pysbd", specifier = ">=0.3.4,<0.4" },
+    { name = "rapidocr", specifier = ">=3.10,<4" },
     { name = "trafilatura", specifier = ">=2.0,<3" },
 ]
 

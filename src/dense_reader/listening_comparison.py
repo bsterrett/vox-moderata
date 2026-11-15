@@ -2,10 +2,28 @@ from __future__ import annotations
 
 import html
 import json
+import posixpath
 from pathlib import Path
 
 
-def write_listening_comparison(sample: dict, polly_manifest: dict, output_path: Path) -> None:
+def join_page_path(prefix: str, name: str) -> str:
+    """Join a page-relative directory prefix and a file path into a normalized URL path."""
+    return posixpath.normpath(posixpath.join(prefix, name))
+
+
+def write_listening_comparison(
+    sample: dict,
+    polly_manifest: dict,
+    output_path: Path,
+    *,
+    local_audio_prefix: str = ".",
+    polly_audio_prefix: str = "polly-joanna",
+) -> None:
+    """Write the A/B page.
+
+    ``local_audio_prefix`` locates the sample file's directory and ``polly_audio_prefix``
+    the Polly manifest's directory, both relative to the page.
+    """
     polly_by_id = {item["sample_id"]: item for item in polly_manifest["items"]}
     items = []
     for item in sample["items"]:
@@ -18,8 +36,8 @@ def write_listening_comparison(sample: dict, polly_manifest: dict, output_path: 
                 "unitId": item["unit_id"],
                 "text": item["spoken_text"],
                 "sourceUrl": item["source"].get("source_url"),
-                "localAudio": item["local_audio_path"],
-                "pollyAudio": f"polly-joanna/{polly['audio_path']}",
+                "localAudio": join_page_path(local_audio_prefix, item["local_audio_path"]),
+                "pollyAudio": join_page_path(polly_audio_prefix, polly["audio_path"]),
             }
         )
     payload = {

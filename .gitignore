@@ -39,5 +39,5 @@ __pycache__/
 .tools/
 runs/
 
-# Private local listening feedback
-dense-reader-listening-review*.json
+# Private local listening and narration feedback exported from review pages
+dense-reader-*review*.json

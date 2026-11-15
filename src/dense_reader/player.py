@@ -57,7 +57,7 @@ h1 { font: 700 clamp(1.5rem, 5vw, 2.5rem)/1.12 Georgia, serif; }
 .passage.heading { font-weight: 700; font-size: 1.35rem; }
 .passage.generated { color: #5e5148; font-style: italic; }
 .links { margin: -.25rem .85rem .75rem; color: #4c5e57; font-size: .9rem; }
-.links a { display: inline-block; margin: .3rem .6rem .2rem 0; }
+.links a, .links span { display: inline-block; margin: .3rem .6rem .2rem 0; }
 .reference { margin: .6rem .85rem; padding: .6rem; border: 1px solid #aaa; border-radius: .5rem; }
 .reference p { margin: .5rem 0 0; font: 1rem/1.45 Georgia, serif; }
 .visual { margin: 1rem 0; padding: .75rem; background: #fff; border: 2px solid transparent; border-radius: .7rem; }
@@ -127,8 +127,17 @@ for (const [unitIndex, unit] of data.units.entries()) {
   if (!unitsByBlock.has(unit.block_id)) unitsByBlock.set(unit.block_id, []);
   unitsByBlock.get(unit.block_id).push([unitIndex, unit]);
 }
+// Links come from untrusted pages; only follow web, mail, and same-scheme relative targets.
+const allowedProtocols = new Set(['http:', 'https:', 'mailto:', location.protocol]);
+function safeHref(value) {
+  try {
+    const parsed = new URL(String(value || ''), document.baseURI);
+    return allowedProtocols.has(parsed.protocol) ? parsed.href : null;
+  } catch (_) { return null; }
+}
 document.querySelector('#title').textContent = data.title;
-document.querySelector('#source').href = data.sourceUrl;
+const sourceHref = safeHref(data.sourceUrl);
+if (sourceHref) document.querySelector('#source').href = sourceHref;
 for (const [blockIndex, block] of data.blocks.entries()) {
   const attrs = block.source.attributes || {};
   if (attrs.narration_disposition === 'on_demand') {
@@ -156,7 +165,8 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     image.src = imagePath;
     image.alt = attrs.alt || 'Source image for the following image-derived passage';
     const imageLink = document.createElement('a');
-    imageLink.href = imagePath;
+    const imageHref = safeHref(imagePath);
+    if (imageHref) imageLink.href = imageHref;
     imageLink.target = '_blank';
     imageLink.title = 'Open source image full size';
     imageLink.append(image);
@@ -175,11 +185,16 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     summary.textContent = `${attrs.links.length} link${attrs.links.length === 1 ? '' : 's'} from this passage`;
     details.append(summary);
     for (const link of attrs.links) {
-      const anchor = document.createElement('a');
-      anchor.href = link.url;
+      const href = safeHref(link.url);
+      const anchor = document.createElement(href ? 'a' : 'span');
       anchor.textContent = link.text || link.url;
-      anchor.target = '_blank';
-      anchor.rel = 'noreferrer';
+      if (href) {
+        anchor.href = href;
+        anchor.target = '_blank';
+        anchor.rel = 'noreferrer';
+      } else {
+        anchor.title = `Link not opened from the player: ${link.url}`;
+      }
       details.append(anchor);
     }
     passages.append(details);
@@ -226,9 +241,18 @@ function select(nextIndex, autoplay) {
   current.scrollIntoView({ behavior: 'smooth', block: 'center' });
   status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${unit.text}`;
   saveState();
-  if (autoplay) audio.play();
+  if (autoplay) startPlayback();
 }
 function setPlaying(playing) { play.textContent = playing ? 'Pause' : 'Play'; }
+function startPlayback() {
+  audio.play().catch((error) => {
+    // A pause or source change that interrupts play() is expected; anything else
+    // (such as a browser autoplay block) needs the reader to press Play.
+    if (error && error.name === 'AbortError') return;
+    setPlaying(false);
+    status.textContent = `Press Play to start audio · ${data.units[index].text}`;
+  });
+}
 play.addEventListener('click', () => {
   if (pendingAdvanceTimer !== null) {
     cancelPendingAdvance();
@@ -239,15 +263,15 @@ play.addEventListener('click', () => {
   }
   if (!audio.paused) { audio.pause(); return; }
   if (stoppedAtBoundary && index < data.units.length - 1) select(index + 1, true);
-  else audio.play();
+  else startPlayback();
 });
-document.querySelector('#replay').addEventListener('click', () => { cancelPendingAdvance(); stoppedAtBoundary = false; audio.currentTime = 0; audio.play(); });
+document.querySelector('#replay').addEventListener('click', () => { cancelPendingAdvance(); stoppedAtBoundary = false; audio.currentTime = 0; startPlayback(); });
 document.querySelector('#next').addEventListener('click', () => select(index + 1, !audio.paused));
 document.querySelector('#previous').addEventListener('click', () => {
   const now = Date.now();
   const shouldMove = now - lastPrevious < 2000;
   lastPrevious = now;
-  if (shouldMove) select(index - 1, true); else { stoppedAtBoundary = false; audio.currentTime = 0; audio.play(); }
+  if (shouldMove) select(index - 1, true); else { stoppedAtBoundary = false; audio.currentTime = 0; startPlayback(); }
 });
 mode.addEventListener('change', () => {
   if (pendingAdvanceTimer !== null && mode.value !== 'continuous') {

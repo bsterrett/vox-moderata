@@ -91,3 +91,44 @@ def test_polly_outputs_are_cached_by_synthesis_identity(tmp_path) -> None:
     assert second["total_requested_characters"] == 2 * len("A sample sentence.")
     assert second["total_estimated_cost_usd"] == first["total_estimated_cost_usd"]
     assert len(client.synthesis_calls) == 2
+
+
+def test_renumbered_sample_reuses_cached_outputs(tmp_path) -> None:
+    client = FakePolly()
+    kwargs = {
+        "client": client,
+        "region": "us-west-2",
+        "voice": "Joanna",
+        "include_speech_marks": True,
+        "max_cost_usd": 1.0,
+    }
+    synthesize_polly_sample(_sample(), tmp_path, **kwargs)
+    renumbered = _sample()
+    renumbered["items"][0]["sample_id"] = "sample-07"
+
+    second = synthesize_polly_sample(renumbered, tmp_path, **kwargs)
+
+    assert second["requested_passes_this_run"] == 0
+    assert len(client.synthesis_calls) == 2
+    assert second["items"][0]["sample_id"] == "sample-07"
+    assert (tmp_path / second["items"][0]["audio_path"]).is_file()
+
+
+def test_cached_outputs_are_found_without_a_manifest(tmp_path) -> None:
+    client = FakePolly()
+    kwargs = {
+        "client": client,
+        "region": "us-west-2",
+        "voice": "Joanna",
+        "include_speech_marks": True,
+        "max_cost_usd": 1.0,
+    }
+    synthesize_polly_sample(_sample(), tmp_path, **kwargs)
+    (tmp_path / "manifest.json").unlink()
+    renumbered = _sample()
+    renumbered["items"][0]["sample_id"] = "sample-09"
+
+    second = synthesize_polly_sample(renumbered, tmp_path, **kwargs)
+
+    assert second["requested_passes_this_run"] == 0
+    assert len(client.synthesis_calls) == 2

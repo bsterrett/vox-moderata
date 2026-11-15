@@ -3,13 +3,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .listening_comparison import join_page_path
+
 
 def write_narration_comparison(
     changed_sample: dict,
     original_manifest: dict,
     revised_manifest: dict,
     output_path: Path,
+    *,
+    original_audio_prefix: str = "../listening-sample/polly-joanna",
+    revised_audio_prefix: str = "polly-joanna",
 ) -> None:
+    """Write the original-versus-prepared page; prefixes locate each manifest's directory from the page."""
     original_by_id = {item["sample_id"]: item for item in original_manifest["items"]}
     revised_by_id = {item["sample_id"]: item for item in revised_manifest["items"]}
     items = []
@@ -28,8 +34,8 @@ def write_narration_comparison(
                     for transformation in item["preparation"]["transformations"]
                 ],
                 "pauseAfterSeconds": item.get("pause_after_seconds", 0),
-                "beforeAudio": f"../listening-sample/polly-joanna/{original['audio_path']}",
-                "afterAudio": f"polly-joanna/{revised['audio_path']}",
+                "beforeAudio": join_page_path(original_audio_prefix, original["audio_path"]),
+                "afterAudio": join_page_path(revised_audio_prefix, revised["audio_path"]),
             }
         )
     payload = {
@@ -81,7 +87,10 @@ const speed = document.querySelector('#speed');
 const storageKey = 'dense-reader-narration-comparison-v1';
 let reviews = {};
 try { reviews = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}
-function save() { localStorage.setItem(storageKey, JSON.stringify(reviews)); updateProgress(); }
+function save() {
+  try { localStorage.setItem(storageKey, JSON.stringify(reviews)); } catch (_) {}
+  updateProgress();
+}
 function updateProgress() {
   const reviewed = Object.values(reviews).filter((review) => review.preference || review.notes).length;
   document.querySelector('#progress').textContent = `${reviewed} / ${data.items.length} reviewed`;

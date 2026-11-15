@@ -3,8 +3,22 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .models import SpikeDocument
+
+
+SAFE_LINK_SCHEMES = {"", "http", "https", "mailto"}
+
+
+def safe_href(url: object) -> str | None:
+    """Return ``url`` if it is relative or uses a web/mail scheme; extracted pages are untrusted."""
+    value = str(url or "")
+    try:
+        scheme = urlsplit(value).scheme.casefold()
+    except ValueError:
+        return None
+    return value if value and scheme in SAFE_LINK_SCHEMES else None
 
 
 def write_document(document: SpikeDocument, output_dir: Path) -> None:
@@ -17,8 +31,9 @@ def write_document(document: SpikeDocument, output_dir: Path) -> None:
     rows: list[str] = []
     for block in document.blocks:
         attributes = html.escape(json.dumps(block.source.attributes, ensure_ascii=False))
-        image_path = block.source.attributes.get("local_image_path") or (
-            block.source.attributes.get("src") if block.kind == "image" else None
+        image_path = safe_href(
+            block.source.attributes.get("local_image_path")
+            or (block.source.attributes.get("src") if block.kind == "image" else None)
         )
         preview = (
             f'<a href="{html.escape(str(image_path))}"><img class="preview" '
@@ -36,6 +51,12 @@ def write_document(document: SpikeDocument, output_dir: Path) -> None:
             "</tr>"
         )
 
+    source_href = safe_href(document.source_url)
+    source_link = (
+        f'<a href="{html.escape(source_href)}">Requested source</a>'
+        if source_href
+        else f"Requested source: {html.escape(document.source_url)}"
+    )
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -56,7 +77,7 @@ code {{ font-size: .85em; }}
 </head>
 <body>
 <h1>{html.escape(document.title or document.slug)}</h1>
-<p><a href="{html.escape(document.source_url)}">Requested source</a> ·
+<p>{source_link} ·
 {len(document.blocks)} blocks · {len(document.narration_units)} narration units</p>
 <table>
 <thead><tr><th>#</th><th>Kind</th><th>Extracted content</th><th>Source</th><th>Warnings</th></tr></thead>

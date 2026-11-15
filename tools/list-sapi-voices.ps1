@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+# The Python caller decodes stdout as UTF-8 under both Windows PowerShell and PowerShell 7.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Speech
 
 $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
