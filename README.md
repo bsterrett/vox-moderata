@@ -30,11 +30,10 @@ are in [`docs/research/`](docs/research/).
 
 ## Current focus
 
-Now: the [phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md)
-(Phase 0). The Lean4 player is served from the owner's computer over home Wi-Fi
-and compared on the Pixel in two audio formats, to learn whether Chrome keeps
-sentence-by-sentence lock-screen control before any hosting work. No AWS service
-is used.
+The [phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md)
+player is built: lock-screen controls, two audio formats, and a table gap played
+as real silence. Serving it to the phone over home Wi-Fi failed, so its checklist
+moves to the first hosted version.
 
 Recently finished: the Polly-versus-Zira listening comparison, the narration
 preparation sample, and extraction fixes that stop silent text loss and keep

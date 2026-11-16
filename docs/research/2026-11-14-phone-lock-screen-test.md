@@ -85,4 +85,17 @@ Chrome drops the controls only in A, that difference is the likely reason.
 
 ## Results
 
-Pending the owner's test.
+Not run. On 2026-11-15 the Pixel could not load the page from the computer.
+
+- The computer's wired connection uses the Windows *Public* network type, which
+  blocks incoming connections without a matching firewall rule.
+- The rule Windows created when access was allowed names Python's real folder
+  (`cpython-3.12.13-…`), but `uv` starts Python through a folder link
+  (`cpython-3.12-…`), so the rule never matched. Starting the server through the
+  real folder did not help either; the remaining cause, probably the router or
+  the phone's network, was not investigated.
+
+The owner chose not to spend more time on a local test, since the spike is meant
+to run over the internet. The checklist above moves to the first hosted version.
+The player, both audio formats, and the section tracks carry over unchanged;
+`serve` remains useful for checks on the computer itself.

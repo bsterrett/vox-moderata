@@ -405,6 +405,11 @@ Consequences: the results choose the audio format, the table gap length, and
 whether the control mapping holds, and they give early evidence on web versus
 native. Hosting work waits for them. No Polly spending is involved.
 
+Update 2026-11-15: the phone could not reach the computer over the home network,
+and the owner chose not to debug a local setup. The lock-screen checks move to
+the first hosted version; see the
+[test protocol](research/2026-11-14-phone-lock-screen-test.md#results).
+
 ### 2026-11-14 — Record listening-policy answers that are not yet built
 
 The owner answered several policy questions ahead of the work that needs them:
