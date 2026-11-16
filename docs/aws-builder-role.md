@@ -70,6 +70,7 @@ that deployed code preserves application data or that local code obeys a budget.
 | --- | --- | --- |
 | Provision and change hosting | CloudFormation create/update, change-set create/describe/execute/delete, stack/template/resource reads, cancellation and rollback | Only `dense-reader-dev` in `us-west-2`; require the deployment role with `cloudformation:RoleArn` where supported |
 | Validate templates | Required validation/template-summary APIs | Only the unscoped validation actions AWS requires |
+| Look up handler permissions | `cloudformation:DescribeType` | Read-only resource-type schemas in `us-west-2` |
 | Delegate provisioning | `iam:PassRole` | Exact deployment role; passed only to CloudFormation |
 | Publish code | S3 list/location/get/put and required multipart operations | Exact site bucket and deployment `releases/` prefix |
 | Publish/unpublish library | S3 list/get/put/delete for manifests, catalog, and bundle objects | Exact private content bucket and defined prefixes; no other buckets |
@@ -105,7 +106,7 @@ and IAM are global, so a blanket regional deny would be inappropriate.
 | S3 | Create named site/content/deployment buckets and manage encryption, public-access block, ownership, CORS, lifecycle, versioning and policies; read deployment packages | Exact bucket names; creation in `us-west-2`; code reads only under deployment `releases/` |
 | CloudFront | Configure existing application distribution and origin access control | Deferred until exact distribution/OAC IDs are bound |
 | Cognito | Configure existing owner pool, public app client, hosted domain and scopes | Deferred until the pool ID is bound; no identity pool or SMS role |
-| API Gateway | Configure existing HTTP API, authorizer, integrations, routes and stages | Deferred until the API ID is bound; no account-wide settings |
+| API Gateway | Configure existing HTTP API, authorizer, integrations, routes and stages, and tag them | Deferred until the API ID is bound; no account-wide settings |
 | Lambda | API function, versions, alias, concurrency and invocation policy | One named function and API Gateway service principal; the application template must set the actual invocation source API |
 | DynamoDB | Progress table, recovery settings and tags | Exact table and supported backup resources; no item access for provisioning |
 | CloudWatch | Log group/retention and alarms | Exact project log-group/alarm names |

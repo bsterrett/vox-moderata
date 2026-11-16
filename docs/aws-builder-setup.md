@@ -132,6 +132,32 @@ is an explicit instruction to apply the reviewed policy changes; keep all intend
 bindings in the file so existing grants are not accidentally removed. This updates
 only roles owned by this script and never changes their trust or other policies.
 
+## Role updates
+
+- **2026-11-15, foundation binding.** The owner ran
+  [provision_aws_foundation.py](../tools/provision_aws_foundation.py) (see
+  [aws-foundation-setup.md](aws-foundation-setup.md)), which bound all four
+  generated IDs. Policy validation reported no findings and 25 simulations passed.
+- **2026-11-15, first application deployment.** CloudFormation tags API Gateway
+  stages when it creates them, which the deployment role could not do. The owner
+  asked that role limits blocking development be corrected rather than worked
+  around. The roles now allow:
+  - the deployment role to tag and untag the bound HTTP API's own resources;
+  - the deployment role to use Lambda's runtime-management, recursion, and
+    code-signing configuration actions on the one API function, which
+    CloudFormation's Lambda handler uses;
+  - the builder to read CloudFormation resource-type schemas
+    (`cloudformation:DescribeType`, read-only, `us-west-2`), which list the
+    exact permissions each resource handler needs.
+
+  Apply an update like this in CloudShell after uploading the new script
+  (remove the old copy first; CloudShell will not overwrite a file):
+
+  ```bash
+  python3 create_aws_builder_roles.py --account-id ACCOUNT_ID \
+    --bindings-json dense-reader-foundation/bindings.json --apply --update-existing
+  ```
+
 ## Verification limits
 
 Local tests cover the permission boundaries, absence of hosting calls, wrong-account

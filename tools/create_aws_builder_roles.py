@@ -79,6 +79,9 @@ def identity_policies(account, ids=None):
             "cloudformation:CancelUpdateStack", "cloudformation:TagResource", "cloudformation:UntagResource",
         ], stack),
         statement("ValidateTemplates", ["cloudformation:ValidateTemplate", "cloudformation:GetTemplateSummary"], "*", region),
+        # Read-only resource-type schemas list the exact permissions each CloudFormation
+        # handler needs, so missing grants can be identified instead of guessed.
+        statement("ReadResourceTypeSchemas", "cloudformation:DescribeType", "*", region),
         statement("PassOnlyDeploymentRole", "iam:PassRole", role(DEPLOYER),
                   {"StringEquals": {"iam:PassedToService": "cloudformation.amazonaws.com"}}),
         statement("FindExactBucketRegions", "s3:GetBucketLocation", bucket_arns),
@@ -117,6 +120,8 @@ def identity_policies(account, ids=None):
         statement("ManageExistingOriginAccessControl", ["cloudfront:GetOriginAccessControl", "cloudfront:UpdateOriginAccessControl"], oac),
         statement("ManageExistingHttpApi", ["apigateway:GET", "apigateway:PATCH", "apigateway:PUT"], api),
         statement("ManageApiChildren", ["apigateway:GET", "apigateway:POST", "apigateway:PATCH", "apigateway:PUT", "apigateway:DELETE"], api + "/*"),
+        # CloudFormation tags taggable API resources, such as stages, on creation.
+        statement("TagApiResources", ["apigateway:TagResource", "apigateway:UntagResource"], [api, api + "/*"]),
         statement("ManageApiTags", ["apigateway:GET", "apigateway:PUT", "apigateway:DELETE"],
                   [f"arn:aws:apigateway:{REGION}::/tags/{quote(api, safe='')}",
                    f"arn:aws:apigateway:{REGION}::/tags/{quote(api, safe='')}%2F*"]),
@@ -139,6 +144,9 @@ def identity_policies(account, ids=None):
             "lambda:UpdateAlias", "lambda:DeleteAlias", "lambda:ListAliases", "lambda:TagResource", "lambda:UntagResource",
             "lambda:ListTags", "lambda:GetPolicy", "lambda:RemovePermission", "lambda:GetFunctionConcurrency",
             "lambda:PutFunctionConcurrency", "lambda:DeleteFunctionConcurrency",
+            "lambda:GetRuntimeManagementConfig", "lambda:PutRuntimeManagementConfig",
+            "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionRecursionConfig",
+            "lambda:PutFunctionRecursionConfig",
         ], [function, function + ":*"]),
         statement("OnlyApiGatewayMayInvoke", "lambda:AddPermission", [function, function + ":*"],
                   {"StringEquals": {"lambda:Principal": "apigateway.amazonaws.com"}}),
@@ -165,7 +173,7 @@ def identity_policies(account, ids=None):
     conditional_statements = {
         "DistributionId": {"RefreshSite", "ManageExistingDistribution"},
         "OriginAccessControlId": {"ManageExistingOriginAccessControl"},
-        "HttpApiId": {"ManageExistingHttpApi", "ManageApiChildren", "ManageApiTags"},
+        "HttpApiId": {"ManageExistingHttpApi", "ManageApiChildren", "TagApiResources", "ManageApiTags"},
         "UserPoolId": {"ManageOwnerAuthenticationConfiguration", "ReadCognitoDomainMetadata"},
     }
     omitted = set().union(*(sids for key, sids in conditional_statements.items() if key not in ids))
@@ -250,6 +258,9 @@ def simulation_cases(account, ids=None):
         (DEPLOYER, "iam:PutRolePolicy", role(BUILDER), {}, False),
         (DEPLOYER, "apigateway:POST", api + "/routes", {}, "HttpApiId" in ids),
         (DEPLOYER, "apigateway:POST", f"arn:aws:apigateway:{REGION}::/apis/unrelated/routes", {}, False),
+        (DEPLOYER, "apigateway:TagResource", api + "/stages", {}, "HttpApiId" in ids),
+        (DEPLOYER, "apigateway:TagResource", f"arn:aws:apigateway:{REGION}::/apis/unrelated/stages", {}, False),
+        (BUILDER, "cloudformation:DescribeType", "*", region, True),
         (DEPLOYER, "cloudfront:UpdateDistribution", f"arn:aws:cloudfront::{account}:distribution/{ids.get('DistributionId', 'UNBOUND')}", {}, "DistributionId" in ids),
         (DEPLOYER, "cloudfront:UpdateDistribution", f"arn:aws:cloudfront::{account}:distribution/UNRELATED", {}, False),
         (DEPLOYER, "s3:GetObject", content, {}, False),
