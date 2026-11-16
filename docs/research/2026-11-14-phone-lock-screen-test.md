@@ -1,68 +1,61 @@
-# Phone lock-screen test (Phase 0) — protocol, 2026-11-14
+# Phone lock-screen test — protocol, 2026-11-14 (hosted from 2026-11-15)
 
 ## Purpose
 
 Find out whether Chrome on the owner's Pixel can deliver sentence-by-sentence
-listening with the phone locked, before any hosting work. The decision log entry
-“Test lock-screen listening on the phone before hosting” records why. No AWS
-service is used and nothing is spent.
+listening with the phone locked. The decision log entries “Test lock-screen
+listening on the phone before hosting” and “Start the hosted version with the
+phone test” record why.
 
 The results choose:
 
 - audio format A (one file per sentence) or B (one track per section);
 - the table gap length (2, 6, or 10 seconds);
-- whether the provisional control mapping holds on the lock screen.
+- whether the provisional control mapping, including the two-press section
+  skip, holds on the lock screen.
 
 They also give early evidence on whether the web player is enough or native
 Android is needed.
 
-## What was built
+## What is being tested
 
-- **Document:** Lean4, re-fetched on 2026-11-14. It has 170 narration units in 9
-  sections, about 20 minutes of free Zira audio, and one table announcement. 73
-  units are under 5 seconds long; Chrome is reported to skip its media
-  notification for media that short, which is the main risk for format A.
-- **Format A:** the existing sentence files. A table gap plays a silent file of
-  the chosen length.
-- **Format B:** ten section tracks (`audio/sections/`). Sentences are separated by
-  half a second of silence, and the table announcement is followed by the chosen
-  gap, baked into its own variant of that track. The player turns the playhead
-  position into sentence boundaries. In stop-after-sentence mode it pauses inside
-  the silence; a local check measured stops 65–195 ms after speech ended.
+- **Where:** the private hosted reader. Its address is in the ignored
+  `.aws/dense-reader-hosting.json` (`DistributionDomainName`). Sign-in uses the
+  owner login created by the foundation setup; Cognito emailed a temporary
+  password, which is replaced at the first sign-in. The reader stays signed in
+  for 90 days.
+- **Document:** the Hidden Messages paper (“Preventing Language Models From
+  Hiding Their Reasoning”, arXiv HTML), prepared for listening and voiced in Polly
+  Neural Joanna:
+  - 266 narrated units in 38 sections, about 40 minutes; 75 units are under
+    5 seconds long, the length Chrome reportedly skips for its media
+    notification, which is the main risk for format A;
+  - the reference list and appendices D–H are each announced once and skipped,
+    and stay readable on screen;
+  - two tables are announced and followed by the table gap: unit 153 (section
+    5.1) and unit 250 (Appendix C);
+  - LaTeX is read through AI-written readings, labelled on screen.
+- **Format A:** one file per sentence. A table gap plays a silent file of the
+  chosen length.
+- **Format B:** one track per section with half a second of silence between
+  sentences; the table gap is baked into its own variant of the affected track.
+  The player turns the playhead position into sentence boundaries. In
+  stop-after-sentence mode it pauses inside the silence; a local check measured
+  stops 65–195 ms after speech ended.
+- **Media:** the player downloads the current and next files into memory from
+  short-lived links, so a link expiring while the phone is locked cannot stall
+  playback. If audio still fails to load, it fetches fresh links and reloads the
+  sentence.
 - **Lock screen:**
   - play/pause, previous, and next follow the provisional control mapping;
+  - two Next presses within two seconds skip to the next section;
   - the track title is the current sentence;
   - the subtitle shows the position, mode, and format, for example
-    “132 / 170 · Continuous · B”;
-  - when a screenshot or table is active, it is the artwork.
+    “153 / 266 · Continuous · B”;
+  - when a figure or table is active, it is the artwork.
 - **Screen:** a large one-tap mode switch, audio-format and table-gap choices, and
   the active passage scrolled into view on unlock. Neither mode is the default;
   the player opens in the last mode used.
-
-## Setup
-
-1. On the computer, from the project folder, start the server (see the
-   README for the environment variables):
-
-   ```powershell
-   uv run dense-reader serve --run-dir 'runs\critical-look-at-lean4'
-   ```
-
-   It prints one or more `http://…:8765/player.html` addresses, the likely home
-   network address (usually `192.168.…`) first; another may belong to a virtual
-   adapter such as WSL's. The first time, Windows asks whether Python may accept
-   network connections. Allow it for **private networks only**. The server
-   refuses requests from outside the home network, shows no folder listings, and
-   stops with Ctrl+C.
-2. On the Pixel, connected to the same router's Wi-Fi (the computer may be on a
-   cable), open that address in Chrome. Tap Play once; Chrome needs one tap
-   before it will play sound. If the page does not load and a VPN is connected on
-   the computer, allow local-network access in the VPN app or disconnect it for
-   the test.
-3. If no lock-screen controls appear at all in either format, the plain-HTTP
-   address may be the cause. In Chrome on the phone, open
-   `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add the
-   `http://192.168.…:8765` address, enable the flag, and relaunch Chrome.
 
 ## Checklist
 
@@ -74,18 +67,34 @@ main candidate, so test it first; repeat the checks marked A/B with format A.
 | 1 | Lock-screen controls appear after starting playback and are still there 1 minute later. | | |
 | 2 | Continuous mode, 20 sentences in a row: any stalls? Count noticeable gaps and clipped words. | | |
 | 3 | Stop-after-sentence mode: lock-screen Play moves on after the phone sat stopped for 10 seconds, 2 minutes, 10 minutes, and 30 minutes. Note when the controls disappear, if they do. | | |
-| 4 | Previous once restarts the sentence; twice quickly goes back one sentence. Next moves on. | | — |
-| 5 | Continuous mode through the table (unit 132, section “Using Lean4 safely”): which gap length is right? Pausing during the gap stops there, and Play then moves on. | | — |
+| 4 | Previous once restarts the sentence; twice quickly goes back one sentence. Next moves on; twice quickly skips to the next section. | | — |
+| 5 | Continuous mode through the table at unit 153 (section 5.1): which gap length is right? Pausing during the gap stops there, and Play then moves on. | | — |
 | 6 | Unlock during or after the table: the table and the active passage are on screen. | | — |
-| 7 | Optional: headset play/pause works; the table image shows as lock-screen artwork. | | |
+| 7 | Optional: headset play/pause works; a figure shows as lock-screen artwork. | | |
 
 For check 3, stop-after-sentence mode in format A leaves the audio “ended” after
 each sentence, while format B leaves it paused partway through a track. If
 Chrome drops the controls only in A, that difference is the likely reason.
 
-## Results
+## Deployment checks (2026-11-15)
 
-Not run. On 2026-11-15 the Pixel could not load the page from the computer.
+From outside AWS, before the owner's first sign-in:
+
+- the site loads over HTTPS with security headers, and plain HTTP redirects;
+- the site and content buckets refuse direct reads and listing, including the
+  catalog, bundle manifest, and player data;
+- the API answers 401 without a token or with an invalid one, and allows
+  cross-origin calls only from the reader's own address;
+- a signed content link works and allows the reader's address;
+- the sign-in page answers for the reader's client, and the live page offers
+  sign-in with no script or security-policy errors.
+
+Not yet verified: the API with a real owner token, and anything on the phone.
+
+## Earlier local attempt
+
+On 2026-11-15 the Pixel could not load the Lean4 test player from the owner's
+computer over home Wi-Fi:
 
 - The computer's wired connection uses the Windows *Public* network type, which
   blocks incoming connections without a matching firewall rule.
@@ -96,6 +105,8 @@ Not run. On 2026-11-15 the Pixel could not load the page from the computer.
   the phone's network, was not investigated.
 
 The owner chose not to spend more time on a local test, since the spike is meant
-to run over the internet. The checklist above moves to the first hosted version.
-The player, both audio formats, and the section tracks carry over unchanged;
-`serve` remains useful for checks on the computer itself.
+to run over the internet. `serve` remains useful for checks on the computer.
+
+## Results
+
+Pending the owner's test.

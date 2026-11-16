@@ -34,9 +34,10 @@ Now: the first hosted milestone, the
 [phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md) over
 the internet. The Hidden Messages paper is prepared for listening (references and
 prompt appendices announced and skipped, AI-written equation readings) and voiced
-in Polly Joanna. The private site, API, sign-in, and publishing commands are
-built and tested locally; deployment waits for the owner's one-time
-[foundation setup](docs/aws-foundation-setup.md). Cross-device resume follows.
+in Polly Joanna. The private reader is deployed on AWS (CloudFront, Cognito
+sign-in, an HTTP API with one Lambda, and private S3 storage) and the paper is
+published to it; outside checks pass. The owner's phone test is next.
+Cross-device resume follows.
 
 Recently finished: the Polly-versus-Zira listening comparison, the narration
 preparation sample, and extraction fixes that stop silent text loss and keep
