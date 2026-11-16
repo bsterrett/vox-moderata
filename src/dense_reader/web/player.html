@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+__HEAD__
+<title>__TITLE__</title>
+__STYLES__
+</head>
+<body class="__BODY_CLASS__">
+__ACCOUNT__
+<main>
+  <h1 id="title"></h1>
+  <p><a class="source" id="source" target="_blank" rel="noreferrer">Open original source</a></p>
+  <section id="passages"></section>
+</main>
+<div class="dock">
+  <button id="mode" type="button"></button>
+  <div class="status" id="status" role="status">Ready</div>
+  <div class="controls">
+    <button id="previous" aria-label="Previous or restart">⏮</button>
+    <button id="replay" aria-label="Replay current sentence">↺</button>
+    <button id="play">Play</button>
+    <button id="next" aria-label="Next sentence; twice quickly skips the section">⏭</button>
+  </div>
+  <div class="settings">
+    <label>Audio <select id="format"><option value="A">A · sentence files</option><option value="B">B · section tracks</option></select></label>
+    <label>Table gap <select id="gap"><option value="2">2 s</option><option value="6" selected>6 s</option><option value="10">10 s</option></select></label>
+    <label>Speed <select id="speed"><option>.75</option><option>.9</option><option selected>1</option><option>1.1</option><option>1.25</option><option>1.5</option></select>×</label>
+  </div>
+</div>
+<audio id="audio" preload="auto"></audio>
+__SCRIPTS__
+</body>
+</html>

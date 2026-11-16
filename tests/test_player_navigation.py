@@ -420,3 +420,63 @@ def test_lock_screen_actions_follow_the_control_mapping(browser, tmp_path) -> No
     assert "Continuous" in metadata()["album"]
     assert not errors, errors
     page.close()
+
+
+def test_two_quick_nexts_skip_to_the_next_section(navigation) -> None:
+    steps = navigation.evaluate(
+        """() => {
+            let state = PlayerNavigation.create(10, { index: 1, sectionStarts: [0, 4, 8] });
+            const out = [];
+            for (const event of [
+                { type: 'next', audioPaused: false, now: 1000 },   // 1 -> 2
+                { type: 'next', audioPaused: false, now: 2500 },   // quick: skip to section at 4
+                { type: 'next', audioPaused: true, now: 9000 },    // slow: 4 -> 5
+                { type: 'next', audioPaused: true, now: 9500 },    // quick: skip to 8
+                { type: 'next', audioPaused: true, now: 9900 },    // quick, no later section: 8 -> 9
+            ]) {
+                const result = PlayerNavigation.reduce(state, event);
+                state = result.state;
+                out.push(result.effects);
+            }
+            return out;
+        }"""
+    )
+    assert steps == [[load(2, True)], [load(4, True)], [load(5, False)], [load(8, False)], [load(9, False)]]
+
+
+def test_page_labels_ai_readings_and_keeps_skipped_text_visible(browser, tmp_path) -> None:
+    source = SourceRef(source_kind="html", source_url="https://example.test/paper", locator="/p")
+
+    def ref(**attributes) -> SourceRef:
+        return SourceRef(source_kind="html", source_url=source.source_url, locator="/p", attributes=attributes)
+
+    blocks = [
+        Block(id="block-0", order=0, kind="paragraph", text=r"We measure \(P_{1}\).", source=ref()),
+        Block(id="block-1", order=1, kind="heading", text="References", source=ref()),
+        Block(id="block-2", order=2, kind="list_item", text="Smith 2022.", source=ref(narration_disposition="skipped", skipped_with="block-1")),
+        Block(id="block-3", order=3, kind="list_item", text="Jones 2021.", source=ref(narration_disposition="skipped", skipped_with="block-1")),
+    ]
+    (tmp_path / "audio").mkdir()
+    units = []
+    for index, (block_id, kind, text, spoken, attributes) in enumerate(
+        [
+            ("block-0", "sentence", blocks[0].text, "We measure P one.", {"ai_readings": [{"original": r"\(P_{1}\)", "reading": "P one"}]}),
+            ("block-1", "heading", "References", "References, 2 entries, skipped.", {"skipped_section_announcement": True}),
+        ]
+    ):
+        _silent_wav(tmp_path / "audio" / f"unit-{index}.wav")
+        units.append({"unit_id": f"unit-{index}", "kind": kind, "text": text, "spoken_text": spoken, "block_id": block_id,
+                      "audio_path": f"audio/unit-{index}.wav",
+                      "source": {"source_kind": "html", "source_url": source.source_url, "locator": "/p", "attributes": attributes}})
+    document = SpikeDocument(slug="paper", source_url=source.source_url, resolved_url=source.source_url, title="Paper",
+                             blocks=blocks, narration_units=[])
+    write_player(document, {"units": units}, tmp_path)
+    page, errors = _open(browser, tmp_path / "player.html")
+
+    assert page.locator(".ai-reading").inner_text() == "AI-generated reading: P one"
+    assert page.locator(".passage").first.inner_text() == r"We measure \(P_{1}\)."
+    assert page.locator(".announcement").inner_text() == "Heard as: “References, 2 entries, skipped.”"
+    assert page.locator("details.skipped summary").inner_text() == "Not narrated · 2 passages"
+    assert page.locator("details.skipped p").all_text_contents() == ["Smith 2022.", "Jones 2021."]
+    assert not errors, errors
+    page.close()

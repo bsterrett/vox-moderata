@@ -1,74 +1,9 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>__TITLE__ — local reader</title>
-<style>
-:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-* { box-sizing: border-box; }
-body { margin: 0; background: #f1eee8; color: #222; }
-main { max-width: 52rem; margin: auto; padding: 1rem 1rem 17rem; }
-h1 { font: 700 clamp(1.5rem, 5vw, 2.5rem)/1.12 Georgia, serif; }
-.source { color: #4c5e57; }
-.passage { font: 1.2rem/1.65 Georgia, serif; padding: .7rem .85rem; border-radius: .65rem; scroll-margin-block: 7rem 17rem; }
-.passage.active { background: #fff4bf; box-shadow: inset .25rem 0 #a44b2a; }
-.passage.heading { font-weight: 700; font-size: 1.35rem; }
-.passage.generated { color: #5e5148; font-style: italic; }
-.links { margin: -.25rem .85rem .75rem; color: #4c5e57; font-size: .9rem; }
-.links a, .links span { display: inline-block; margin: .3rem .6rem .2rem 0; }
-.reference { margin: .6rem .85rem; padding: .6rem; border: 1px solid #aaa; border-radius: .5rem; }
-.reference p { margin: .5rem 0 0; font: 1rem/1.45 Georgia, serif; }
-.visual { margin: 1rem 0; padding: .75rem; background: #fff; border: 2px solid transparent; border-radius: .7rem; }
-.visual.active { position: sticky; top: .35rem; z-index: 2; border-color: #a44b2a; box-shadow: 0 4px 18px #0003; }
-.visual img { display: block; max-width: 100%; max-height: 55vh; margin: auto; }
-.visual.active img { max-height: 22vh; }
-.visual figcaption { margin-top: .5rem; color: #555; font-size: .85rem; }
-.dock { position: fixed; inset: auto 0 0; padding: .7rem max(.7rem, env(safe-area-inset-right)) calc(.7rem + env(safe-area-inset-bottom)) max(.7rem, env(safe-area-inset-left)); background: #202522; color: white; box-shadow: 0 -4px 24px #0004; }
-.status { max-width: 52rem; margin: 0 auto .55rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.controls, .settings { max-width: 52rem; margin: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; }
-button, select { min-height: 2.8rem; border: 0; border-radius: 1.4rem; padding: 0 .9rem; font: inherit; }
-button { min-width: 3.2rem; font-weight: 700; }
-#mode { display: block; width: 100%; max-width: 52rem; min-height: 3.6rem; margin: 0 auto .6rem; border-radius: .9rem; font-size: 1.15rem; }
-#mode[data-mode="continuous"] { background: #2f6f5e; color: white; }
-#mode[data-mode="manual"] { background: #e8e1d3; color: #181818; }
-#play { min-width: 6.2rem; background: #f4b942; color: #181818; }
-.settings { margin-top: .55rem; font-size: .9rem; }
-.settings label { display: flex; gap: .35rem; align-items: center; }
-@media (prefers-color-scheme: dark) {
-  body { background: #171a18; color: #eee; }
-  .passage.active { background: #5b4b16; }
-  .visual { background: #252a27; }
-  .visual figcaption { color: #bbb; }
-}
-</style>
-</head>
-<body>
-<main>
-  <h1 id="title"></h1>
-  <p><a class="source" id="source" target="_blank" rel="noreferrer">Open original source</a></p>
-  <section id="passages"></section>
-</main>
-<div class="dock">
-  <button id="mode" type="button"></button>
-  <div class="status" id="status" role="status">Ready</div>
-  <div class="controls">
-    <button id="previous" aria-label="Previous or restart">⏮</button>
-    <button id="replay" aria-label="Replay current sentence">↺</button>
-    <button id="play">Play</button>
-    <button id="next" aria-label="Next sentence">⏭</button>
-  </div>
-  <div class="settings">
-    <label>Audio <select id="format"><option value="A">A · sentence files</option><option value="B">B · section tracks</option></select></label>
-    <label>Table gap <select id="gap"><option value="2">2 s</option><option value="6" selected>6 s</option><option value="10">10 s</option></select></label>
-    <label>Speed <select id="speed"><option>.75</option><option>.9</option><option selected>1</option><option>1.1</option><option>1.25</option><option>1.5</option></select>×</label>
-  </div>
-</div>
-<audio id="audio" preload="auto"></audio>
-<script id="player-data" type="application/json">__PLAYER_DATA__</script>
-<script>__NAVIGATION_JS__</script>
-<script>
-const data = JSON.parse(document.querySelector('#player-data').textContent);
+// Structure-aware sentence player shared by the local player.html and the hosted site.
+// `data` is the player payload; `media` maps a bundle-relative path to a playable URL:
+//   media.url(path)         -> URL for audio or image elements (sync)
+//   media.prefetch(paths)   -> start downloading upcoming files (optional)
+//   media.recover()         -> promise; refresh expired links after a load error (optional)
+function startPlayer(data, media) {
 const tracks = data.sectionTracks;
 const audio = document.querySelector('#audio');
 const passages = document.querySelector('#passages');
@@ -113,6 +48,8 @@ const sectionOfUnit = [];
 for (const [sectionIndex, section] of (tracks?.sections || []).entries()) {
   for (let index = section.first_unit; index < section.end_unit; index += 1) sectionOfUnit[index] = sectionIndex;
 }
+// Sections start at heading units; two quick Next presses jump to the next one.
+const sectionStarts = data.units.flatMap((unit, index) => (unit.kind === 'heading' ? [index] : []));
 // Links come from untrusted pages; only follow web, mail, and same-scheme relative targets.
 const allowedProtocols = new Set(['http:', 'https:', 'mailto:', location.protocol]);
 function safeHref(value) {
@@ -124,15 +61,39 @@ function safeHref(value) {
 document.querySelector('#title').textContent = data.title;
 const sourceHref = safeHref(data.sourceUrl);
 if (sourceHref) document.querySelector('#source').href = sourceHref;
+const skippedCounts = new Map();
+for (const block of data.blocks) {
+  const owner = block.source.attributes?.skipped_with;
+  if (owner) skippedCounts.set(owner, (skippedCounts.get(owner) || 0) + 1);
+}
+const skippedGroups = new Map();
 for (const [blockIndex, block] of data.blocks.entries()) {
   const attrs = block.source.attributes || {};
+  if (attrs.narration_disposition === 'skipped') {
+    // Not narrated, but still on screen: grouped under the heading that announces the skip.
+    let group = skippedGroups.get(attrs.skipped_with);
+    if (!group) {
+      group = document.createElement('details');
+      group.className = 'skipped';
+      const summary = document.createElement('summary');
+      const count = skippedCounts.get(attrs.skipped_with);
+      summary.textContent = `Not narrated · ${count} passage${count === 1 ? '' : 's'}`;
+      group.append(summary);
+      skippedGroups.set(attrs.skipped_with, group);
+      passages.append(group);
+    }
+    const item = document.createElement(block.kind === 'heading' ? 'h3' : 'p');
+    item.textContent = block.text;
+    group.append(item);
+    continue;
+  }
   if (attrs.narration_disposition === 'on_demand') {
     const details = document.createElement('details');
     details.className = 'reference';
     const summary = document.createElement('summary');
     const label = attrs.reference_kind === 'footnote'
       ? `Footnote ${attrs.reference_label || ''}`.trim()
-      : 'Reference material';
+      : attrs.reference_kind === 'note' ? 'Note' : 'Reference material';
     summary.textContent = attrs.reference_continuation ? `${label} (continued)` : label;
     const content = document.createElement('p');
     content.textContent = block.text;
@@ -148,11 +109,12 @@ for (const [blockIndex, block] of data.blocks.entries()) {
       const nextNarratedBlock = data.blocks.slice(blockIndex + 1).find((candidate) => unitsByBlock.has(candidate.id));
       if (nextNarratedBlock) figure.dataset.relatedBlock = nextNarratedBlock.id;
     }
+    const imageUrl = media.url(imagePath);
     const image = document.createElement('img');
-    image.src = imagePath;
+    image.src = imageUrl;
     image.alt = attrs.alt || 'Source image for the following image-derived passage';
     const imageLink = document.createElement('a');
-    const imageHref = safeHref(imagePath);
+    const imageHref = safeHref(imageUrl);
     if (imageHref) imageLink.href = imageHref;
     imageLink.target = '_blank';
     imageLink.title = 'Open source image full size';
@@ -193,6 +155,20 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     p.textContent = unit.text;
     p.addEventListener('click', () => dispatch({ type: 'select', index: unitIndex, autoplay: false }));
     passages.append(p);
+    const readings = unit.source.attributes?.ai_readings || [];
+    if (readings.length) {
+      // Generated wording is always labelled and shown beside the original notation.
+      const note = document.createElement('p');
+      note.className = 'ai-reading';
+      note.textContent = `AI-generated reading: ${readings.map((item) => item.reading).join(' · ')}`;
+      passages.append(note);
+    }
+    if (unit.source.attributes?.skipped_section_announcement) {
+      const note = document.createElement('p');
+      note.className = 'announcement';
+      note.textContent = `Heard as: “${unit.spoken_text}”`;
+      passages.append(note);
+    }
   }
 }
 function showVisual(unit, block) {
@@ -203,7 +179,7 @@ function showVisual(unit, block) {
     );
   });
 }
-let navigation = PlayerNavigation.create(data.units.length, { index: savedState.index, mode: startMode });
+let navigation = PlayerNavigation.create(data.units.length, { index: savedState.index, mode: startMode, sectionStarts });
 function currentUnit() { return data.units[navigation.index]; }
 function format() { return formatSelect.value === 'B' && tracks ? 'B' : 'A'; }
 function saveState() {
@@ -223,11 +199,24 @@ function trackFor(index) {
   const [start, speechEnd, end] = variant.units[index - section.first_unit];
   return { path: variant.path, start, speechEnd, end };
 }
+// Files the player is likely to need next, so they can be downloaded ahead.
+function upcomingPaths(index) {
+  if (format() === 'B') {
+    const paths = [trackFor(index)?.path];
+    const nextSection = tracks.sections[sectionOfUnit[index] + 1];
+    if (nextSection) paths.push(trackFor(nextSection.first_unit)?.path);
+    return paths.filter(Boolean);
+  }
+  const paths = data.units.slice(index, index + 8).map((unit) => unit.audio_path);
+  const gapFile = tracks?.gap_files?.[gapSelect.value];
+  if (gapFile) paths.push(gapFile);
+  return paths;
+}
 function setSource(path, role) {
   audioRole = role;
   if (loadedPath !== path) {
     loadedPath = path;
-    audio.src = path;
+    audio.src = media.url(path);
   }
   audio.defaultPlaybackRate = audio.playbackRate = Number(speed.value);
 }
@@ -269,11 +258,12 @@ function updateMediaSession() {
   if (!mediaSession || typeof MediaMetadata === 'undefined') return;
   const unit = currentUnit();
   const image = document.querySelector('.visual.active img');
+  const artwork = image ? safeHref(image.getAttribute('src')) : null;
   mediaSession.metadata = new MediaMetadata({
     title: unit.text.length > 160 ? `${unit.text.slice(0, 157)}…` : unit.text,
     artist: data.title,
     album: `${navigation.index + 1} / ${data.units.length} · ${MODE_LABELS[navigation.mode]} · ${format()}`,
-    artwork: image ? [{ src: new URL(image.getAttribute('src'), document.baseURI).href }] : [],
+    artwork: artwork ? [{ src: artwork }] : [],
   });
 }
 function updatePositionState() {
@@ -301,7 +291,7 @@ function loadUnit(index, autoplay) {
   const unit = data.units[index];
   const block = blocksById.get(unit.block_id);
   loadAudio(index, followingPlayback);
-  document.querySelectorAll('.passage').forEach((p, i) => p.classList.toggle('active', i === index));
+  document.querySelectorAll('.passage').forEach((p) => p.classList.toggle('active', Number(p.dataset.index) === index));
   showVisual(unit, block);
   scrollToActive(true);
   status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${unit.text}`;
@@ -309,6 +299,7 @@ function loadUnit(index, autoplay) {
   saveState();
   if (autoplay) startPlayback();
   else audio.pause();
+  media.prefetch?.(upcomingPaths(index));
 }
 function startGap(seconds) {
   status.textContent = `${currentUnit().text} · continuing in ${seconds} seconds`;
@@ -381,7 +372,7 @@ const actions = {
   play: () => dispatch({ type: 'togglePlay', audioPaused: true }),
   pause: () => dispatch({ type: 'togglePlay', audioPaused: false }),
   previoustrack: () => dispatch({ type: 'previous', now: Date.now() }),
-  nexttrack: () => dispatch({ type: 'next', audioPaused: audio.paused }),
+  nexttrack: () => dispatch({ type: 'next', audioPaused: audio.paused, now: Date.now() }),
 };
 if (mediaSession) {
   for (const [action, handler] of Object.entries(actions)) {
@@ -390,8 +381,8 @@ if (mediaSession) {
 }
 play.addEventListener('click', () => dispatch({ type: 'togglePlay', audioPaused: audio.paused }));
 document.querySelector('#replay').addEventListener('click', () => dispatch({ type: 'replay' }));
-document.querySelector('#next').addEventListener('click', actions.nexttrack);
-document.querySelector('#previous').addEventListener('click', actions.previoustrack);
+document.querySelector('#next').addEventListener('click', () => actions.nexttrack());
+document.querySelector('#previous').addEventListener('click', () => actions.previoustrack());
 modeButton.addEventListener('click', () => {
   dispatch({ type: 'modeChanged', mode: navigation.mode === 'continuous' ? 'manual' : 'continuous' });
   renderMode();
@@ -428,11 +419,22 @@ audio.addEventListener('ended', () => {
   else if (audioRole === 'track') checkBoundary(true);
   else followPlayback({ type: 'ended', pauseSeconds: inspectionPause(currentUnit()) });
 });
+let recovering = false;
+audio.addEventListener('error', () => {
+  // A link that expired while the phone was locked: refresh links and reload this sentence.
+  if (!media.recover || recovering) return;
+  recovering = true;
+  status.textContent = `Reloading audio · ${currentUnit().text}`;
+  media.recover().then(() => {
+    loadedPath = null;
+    dispatch({ type: 'select', index: navigation.index, autoplay: true });
+  }).catch(() => {
+    status.textContent = 'Audio could not be loaded. Check the connection and press Play.';
+  }).finally(() => { recovering = false; });
+});
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') scrollToActive(false);
 });
 renderMode();
 loadUnit(navigation.index, false);
-</script>
-</body>
-</html>
+}
