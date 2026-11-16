@@ -66,6 +66,8 @@ For the player and any browser or operating-system media controls:
 - A visible replay control restarts the current sentence directly.
 - Volume buttons continue to control volume and are not repurposed.
 
+(Amended by “Skip a section with two quick Next presses” below.)
+
 This is deliberately temporary and should be tuned through use rather than
 treated as settled interaction design.
 
@@ -133,7 +135,8 @@ disposable spike format rather than a canonical model decision.
 
 ### 2026-11-13 — Authorize a bounded paid speech comparison
 
-The user authorized up to USD 1.00 for the current listening experiment. The
+The user authorized up to USD 1.00 for the current listening experiment. (Raised to USD 5 for the hosted first pass by “Start the hosted version
+with the phone test” below.) The
 prepared 20-unit sample may be sent to cloud speech services, initially Amazon
 Polly Neural `Joanna` with Speech Marks and optionally Google Chirp 3 HD
 `Aoede`. This authorizes a bounded experiment, not adoption of either vendor.
@@ -427,6 +430,98 @@ Reasons: recording the answers now keeps later work from re-asking them.
 Alternatives: none seriously considered. Consequences: none of this is
 implemented yet.
 
+### 2026-11-15 — Start the hosted version with the phone test
+
+The owner approved Phase 1 after the local phone test could not reach the
+computer. Its first milestone is the lock-screen checklist on a private hosted
+player; the library and cross-device resume follow. The hosted design is
+adopted provisionally for this work:
+
+- CloudFront and a private S3 site bucket for the public application code;
+- a Cognito user pool with one owner account and no self-registration;
+- an HTTP API with one Python Lambda that checks the owner and returns
+  short-lived S3 links to a published bundle in a private content bucket;
+- a DynamoDB progress table when resume is added.
+
+The roles cannot create a CloudFront distribution or origin access control, an
+HTTP API, or a Cognito user pool. The owner therefore deploys a small
+administrator-owned foundation stack with those three resources once in
+CloudShell, creates the owner login there (Cognito emails a temporary password),
+creates USD 10 and USD 50 monthly budget alerts, and rebinds the role policies to
+the new IDs with the existing role script. Every other resource belongs to the
+`dense-reader-dev` stack that the builder changes through the deployment role.
+This reverses the withdrawn “empty foundation” scope with the owner's approval.
+
+Also decided for this milestone:
+
+- **Speech allowance:** up to USD 5 of Polly for the first pass, replacing the
+  USD 1 allowance; the owner will add more on request. Synthesis keeps a running
+  spend ledger and refuses work beyond the allowance.
+- **Document and voice:** the Hidden Messages paper (“Preventing Language Models
+  From Hiding Their Reasoning”, arXiv HTML version) in Polly Neural Joanna,
+  replacing Lean4 in Zira.
+- **Staying signed in:** the refresh token is kept in browser storage, protected
+  by a strict content security policy, and lasts 90 days; the access token stays
+  in memory. This replaces the hosted design's sign-in-again-after-restart
+  behavior, because signing in again breaks eyes-free use.
+- **Media:** the player downloads each section track or sentence file into memory
+  from a short-lived link, so a link expiring while the phone is locked cannot
+  stall playback. CloudFront signed cookies are not used; the roles have no
+  secret storage for their key.
+- **Player code:** the first milestone reuses the spike player's plain
+  JavaScript, with a small hand-written authorization-code-with-PKCE sign-in.
+  TypeScript and a maintained OpenID Connect client remain the intended
+  direction when the player is rebuilt.
+
+Reasons: the lock-screen question is still the main risk, and the owner wants it
+answered over the internet rather than through a local network setup.
+
+Alternatives considered: debugging the local Wi-Fi test (declined by the owner);
+building the library and resume before the phone test; CloudFront signed cookies
+for media.
+
+Consequences: the owner's CloudShell session is needed once before the API and
+sign-in can be deployed. Budget alerts are delayed notifications, not a spending
+cap.
+
+### 2026-11-15 — Prepare the Hidden Messages paper for listening
+
+The paper is narrated with these document-level rules, held in a reviewed policy
+file rather than in code:
+
+- The author block, the reference list, and appendices that are prompt text or
+  example transcripts (D–H) each get one short announcement, such as
+  “References, 88 entries, skipped”, and are not narrated.
+- Prose appendices (A, B, C, I, J) are announced and narrated.
+- Each LaTeX expression in narrated text gets a spoken reading written by the AI
+  agent preparing the document (Claude, in the working session). The reading is
+  marked as AI-generated on screen, the original expression stays visible, and
+  the readings are reviewed in the policy file.
+
+Reasons: these follow the owner's answers on reference lists, appendices, and
+labelled AI aids; reading LaTeX literally is unintelligible.
+
+Alternatives considered: announcing “equation shown on screen” instead of a
+reading; reading LaTeX literally; ending narration before the appendices.
+
+Consequences: this settles who writes narration aids for this spike only; how
+aids are produced in general remains open.
+
+### 2026-11-15 — Skip a section with two quick Next presses
+
+A second Next within two seconds of the first jumps to the start of the next
+section. This amends the provisional control mapping so a long appendix can be
+skipped from the lock screen.
+
+Reasons: with the phone locked, Next moves one sentence at a time, and some
+appendices run 30–60 sentences.
+
+Alternatives considered: an on-screen skip button only; ending narration before
+the appendices.
+
+Consequences: two quick presses can no longer skip exactly two sentences. The
+behavior mirrors Previous and is to be tuned through use.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -451,6 +546,6 @@ implemented yet.
 - Eyes-free handling of inspection content: how long the table pause lasts
   (being tested at 2, 6, and 10 seconds) and what the announcement says
 - Which AI model produces narration aids, when it runs, and how its output is
-  reviewed
+  reviewed (settled for the Hidden Messages spike only)
 - Whether blocks and prepared narration share one disposition field (see
   [`glossary.md`](glossary.md))
