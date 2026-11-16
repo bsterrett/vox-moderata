@@ -13,7 +13,7 @@ planning and alert target; cost varies with usage.
 
 Status (2026-11-15): the reader is deployed and the Hidden Messages paper is
 published; the owner's first phone listen went well. Notes and cross-device
-resume are built, in a DynamoDB table named `dense-reader-dev-state` (decision
+resume are deployed, in a DynamoDB table named `dense-reader-dev-state` (decision
 “Keep reading position and notes in DynamoDB”). Not built yet: the library
 beyond one document. The first milestone deviates from this design in three recorded ways: it
 reuses the spike player's plain JavaScript with a hand-written PKCE sign-in

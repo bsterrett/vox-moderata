@@ -73,6 +73,8 @@ main candidate, so test it first; repeat the checks marked A/B with format A.
 | 5 | Continuous mode through the table at unit 153 (section 5.1): which gap length is right? Pausing during the gap stops there, and Play then moves on. | | — |
 | 6 | Unlock during or after the table: the table and the active passage are on screen. | | — |
 | 7 | Optional: headset play/pause works; a figure shows as lock-screen artwork. | | |
+| 8 | Unlocked: ✎ Note adds a note to the current sentence, and a long press on another sentence opens the editor for that one. Dictate one note with the keyboard microphone. Reload: the notes are still there. | | — |
+| 9 | Stop on the phone, open the reader on the desktop: it starts at the phone's sentence. Move on a few sentences there, then return to the phone: it offers “Go there” or “Stay here”. | | — |
 
 For check 3, stop-after-sentence mode in format A leaves the audio “ended” after
 each sentence, while format B leaves it paused partway through a track. If
@@ -92,6 +94,14 @@ From outside AWS, before the owner's first sign-in:
   sign-in with no script or security-policy errors.
 
 Not yet verified: the API with a real owner token, and anything on the phone.
+
+After notes and resume were deployed (same day, after the owner reran the
+foundation script): the API allows `PUT`, `POST`, `PATCH`, and `DELETE` only from
+the reader's address; all eight routes answer 401 without a token or with a
+forged one; the live page carries the Note button, the resume banner, and a
+security policy that allows the API; and the builder's export read the new,
+empty table. Not yet verified: saving a note or a position with the owner's
+sign-in.
 
 ## Earlier local attempt
 
@@ -117,8 +127,10 @@ The owner listened on the Pixel, exploring features rather than following the
 checklist, and reported that the test went very well. Feedback:
 
 - **Notes:** the owner wants to leave a note on a specific sentence, sometimes as
-  feedback on this app and sometimes as research notes on the document. Whether
-  these are one feature or two is open.
+  feedback on this app and sometimes as research notes on the document. Done:
+  one notes feature with each note marked Research or Feedback, opened with a
+  Note button or a long press, stored with the reading position in DynamoDB
+  (decision “Keep reading position and notes in DynamoDB”); checks 8 and 9.
 - **Replay:** the on-screen replay control should be bigger. Done: it is now a
   labelled button the size of Play.
 - **Previous:** pressing Previous just after a new sentence began restarted the
@@ -136,5 +148,6 @@ recovery, Play retries, and an error that persists stops after one automatic
 retry; full-size figures open inside the page from the already-loaded image, so
 no signed link can expire; and the docs now agree on what is deployed.
 
-Checklist items not yet reported: which audio format was used, whether the
-lock-screen controls survived long stops, and the table gap length.
+The owner listened to format B. Not yet tried: long stops with the screen
+locked (check 3) and the table gap (check 5), which the first listen did not
+reach.
