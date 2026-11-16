@@ -19,6 +19,8 @@ from .ocr import ocr_document_images
 from .pdf_extract import blocks_from_docling, convert_pdf, write_pdf_summary
 from .player import write_player
 from .polly import DEFAULT_NEURAL_PRICE_PER_MILLION_USD, estimate_polly_cost, synthesize_polly_sample
+from .polly_document import ledger_total_usd, plan_cost_usd, plan_polly_document, synthesize_polly_document
+from .prepare_document import DocumentPolicy, fetch_figures, prepare_document
 from .report import write_document
 from .sample import build_listening_sample
 from .sapi import synthesize_sapi
@@ -180,6 +182,32 @@ def build_parser() -> argparse.ArgumentParser:
     speech_parser.add_argument("--rate", type=int, default=0)
     speech_parser.add_argument("--limit", type=int)
     speech_parser.add_argument("--force", action="store_true")
+
+    prepare_parser = subparsers.add_parser(
+        "prepare-document",
+        help="Apply narration preparation and a reviewed document policy to a whole run",
+    )
+    prepare_parser.add_argument("--run-dir", type=Path, required=True)
+    prepare_parser.add_argument("--output-dir", type=Path, required=True)
+    prepare_parser.add_argument("--policy", type=Path, help="Reviewed document policy JSON (corpus/narration/)")
+    prepare_parser.add_argument(
+        "--fetch-figures", action="store_true", help="Copy remote figure images into the output run"
+    )
+
+    polly_run_parser = subparsers.add_parser(
+        "synthesize-polly-run",
+        help="Plan or execute Polly speech for every unit of a prepared run, within the spend allowance",
+    )
+    polly_run_parser.add_argument("--run-dir", type=Path, required=True)
+    polly_run_parser.add_argument("--profile", default="dense-reader-builder")
+    polly_run_parser.add_argument("--region", default="us-west-2")
+    polly_run_parser.add_argument("--voice", default="Joanna")
+    polly_run_parser.add_argument("--max-cost-usd", type=float, required=True, help="Cap for this run")
+    polly_run_parser.add_argument(
+        "--allowance-usd", type=float, required=True, help="Owner-authorized total across the ledger"
+    )
+    polly_run_parser.add_argument("--ledger", type=Path, default=Path("runs/polly-spend-ledger.jsonl"))
+    polly_run_parser.add_argument("--execute", action="store_true")
 
     player_parser = subparsers.add_parser(
         "build-player",
@@ -351,6 +379,54 @@ def main() -> None:
             f"{manifest['unit_count']} files, "
             f"{manifest['total_duration_seconds']:.1f} seconds, "
             f"voice={manifest['engine']['voice_name']}"
+        )
+        return
+
+    if args.command == "prepare-document":
+        source = load_run_document(args.run_dir)
+        policy = DocumentPolicy.load(args.policy) if args.policy else None
+        prepared, report = prepare_document(source, document_policy=policy)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        if args.fetch_figures:
+            report["figures_copied"] = fetch_figures(prepared, args.output_dir)
+        write_document(prepared, args.output_dir)
+        (args.output_dir / "preparation.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        print(
+            f"{report['units_after']} of {report['units_before']} units narrated; "
+            f"{report['transformations']} transformations; {report['ai_readings_used']} AI readings; "
+            f"{report['spoken_characters']} spoken characters"
+        )
+        return
+
+    if args.command == "synthesize-polly-run":
+        document = load_run_document(args.run_dir)
+        plan = plan_polly_document(document, args.run_dir, region=args.region, voice=args.voice)
+        characters, cost = plan_cost_usd(plan)
+        spent = ledger_total_usd(args.ledger)
+        summary = (
+            f"{len(plan)} units, {sum(not item['cached'] for item in plan)} to request; "
+            f"{characters} characters, about ${cost:.4f}; ledger ${spent:.4f} of ${args.allowance_usd:.2f}"
+        )
+        if not args.execute:
+            print(f"dry run: {summary}; add --execute to call Polly")
+            return
+        session = boto3.Session(profile_name=args.profile, region_name=args.region)
+        manifest = synthesize_polly_document(
+            document,
+            args.run_dir,
+            client=session.client("polly"),
+            region=args.region,
+            voice=args.voice,
+            max_cost_usd=args.max_cost_usd,
+            allowance_usd=args.allowance_usd,
+            ledger_path=args.ledger,
+        )
+        print(
+            f"{manifest['unit_count']} units, {manifest['total_duration_seconds']:.0f} seconds; "
+            f"this run ${manifest['estimated_cost_this_run_usd']:.4f}; "
+            f"ledger ${manifest['ledger_total_usd']:.4f} of ${args.allowance_usd:.2f}"
         )
         return
 

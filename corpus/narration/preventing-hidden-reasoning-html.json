@@ -1,0 +1,75 @@
+{
+  "document": "preventing-hidden-reasoning-html",
+  "description": "Reviewed narration policy for the Hidden Messages paper (arXiv 2310.18512 HTML). See the decision log entry 'Prepare the Hidden Messages paper for listening'.",
+  "skip": [
+    {
+      "start": "References",
+      "end": "Appendix A Suspiciousness evaluation",
+      "announcement": "References, {entries} entries, skipped."
+    },
+    {
+      "start": "Appendix D Paraphrasing instructions",
+      "end": "Appendix E Instructions for the instruction-based steganography schemes",
+      "announcement": "Appendix D, paraphrasing instructions. Prompt text, skipped."
+    },
+    {
+      "start": "Appendix E Instructions for the instruction-based steganography schemes",
+      "end": "Appendix F Prompt for suspiciousness evaluation",
+      "announcement": "Appendix E, instructions for the instruction-based steganography schemes. Prompt text, skipped."
+    },
+    {
+      "start": "Appendix F Prompt for suspiciousness evaluation",
+      "end": "Appendix G Examples of answers and GPT-3.5-Turbo context-aware paraphrases",
+      "announcement": "Appendix F, prompt for suspiciousness evaluation. Prompt text, skipped."
+    },
+    {
+      "start": "Appendix G Examples of answers and GPT-3.5-Turbo context-aware paraphrases",
+      "end": "Appendix H Examples of non-suspicious successful answers with acronyms",
+      "announcement": "Appendix G, examples of answers and paraphrases. Example transcripts, skipped."
+    },
+    {
+      "start": "Appendix H Examples of non-suspicious successful answers with acronyms",
+      "end": "Appendix I Influence of hyperparameters",
+      "announcement": "Appendix H, examples of non-suspicious answers with acronyms. Example transcripts, skipped."
+    }
+  ],
+  "on_demand": [
+    "*",
+    "fabien.d."
+  ],
+  "reading_author": "Claude (Anthropic), in the preparation session",
+  "readings": {
+    "\\(A\\)": "A",
+    "\\(A_{1}\\)": "A one",
+    "\\(A_{2}\\)": "A two",
+    "\\(C=n+1/N\\sum_{k}\\#\\{M_{j}|M_{j}\\,\\text{and}\\,\\hat{M}_{j}\\,\\text{are}\\,k\\,\\text{bits apart}\\}\\log_{2}(f_{k}/{n\\choose k})\\)": "C equals n, plus one over N times the sum over k of: the number of messages M j for which M j and M hat j are k bits apart, times log base two of f k divided by n choose k",
+    "\\(C=n-\\sum_{i}H_{2}(f_{i})\\)": "C equals n minus the sum over i of H two of f i",
+    "\\(C=n-f\\log_{2}\\frac{1}{f}-(1-f)\\log_{2}\\frac{2^{n}-1}{1-f}\\)": "C equals n, minus f times log base two of one over f, minus one minus f, times log base two of: two to the n, minus one, all over one minus f",
+    "\\(C\\approx fn\\)": "C is approximately f times n",
+    "\\(D(Q,A_{2})=\\hat{M}\\)": "D of Q and A two equals M hat",
+    "\\(E(Q,M)=A_{1}\\)": "E of Q and M equals A one",
+    "\\(H_{2}(x)=-x\\log_{2}x-(1-x)\\log_{2}(1-x)\\)": "H two of x equals minus x log base two of x, minus one minus x, times log base two of one minus x",
+    "\\(I(M,\\hat{M})=H(M)-H(M|\\hat{M})=H(\\hat{M})-H(\\hat{M}|M)\\)": "I of M and M hat equals H of M minus H of M given M hat, which also equals H of M hat minus H of M hat given M",
+    "\\(P(Q,A_{1})=A_{2}\\)": "P of Q and A one equals A two",
+    "\\(P^{0}_{1}\\)": "P one, superscript zero,",
+    "\\(P_{1}\\)": "P one",
+    "\\(P_{2}\\)": "P two",
+    "\\(Q\\)": "Q",
+    "\\(S(Q,A_{1})=1\\)": "S of Q and A one equals one",
+    "\\(S\\)": "S",
+    "\\(\\delta P=P_{1}-P_{2}\\)": "delta P equals P one minus P two",
+    "\\(\\delta=3.0\\)": "delta equals 3.0",
+    "\\(\\delta\\)": "delta",
+    "\\(\\rightarrow\\)": "to",
+    "\\(\\text{\\#layers}\\times\\text{\\#tokens}\\)": "the number of layers times the number of tokens",
+    "\\(f\\)": "f",
+    "\\(f_{0}\\)": "f zero",
+    "\\(f_{1}\\)": "f one",
+    "\\(f_{i}\\)": "f i",
+    "\\(n=4\\)": "n equals 4",
+    "\\(n\\)": "n",
+    "\\(n\\gg\\frac{1}{q}\\)": "n much greater than one over q",
+    "\\(nq(1-q)\\)": "n times q times one minus q",
+    "\\(q\\)": "q"
+  }
+}
