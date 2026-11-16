@@ -58,7 +58,12 @@ def test_only_fixed_passroles_and_no_iam_administration():
     for role, document in policies.items():
         actions = {a for s in document["Statement"] for a in values(s["Action"])}
         assert {a for a in actions if a.startswith("iam:")} == allowed_iam[role]
-        assert all("*" not in action for action in actions)
+        # One documented exception: every API Gateway action on the bound API's
+        # sub-resources (see ManageApiChildren); the API itself stays narrower.
+        wildcards = [(s["Sid"], s["Resource"]) for s in document["Statement"]
+                     if any("*" in action for action in values(s["Action"]))]
+        expected = [("ManageApiChildren", f"arn:aws:apigateway:{bootstrap.REGION}::/apis/{IDS['HttpApiId']}/*")]
+        assert wildcards == (expected if role == bootstrap.DEPLOYER else [])
         assert len(bootstrap.compact(document)) <= 10240
         for s in document["Statement"]:
             if "iam:PassRole" in values(s["Action"]):

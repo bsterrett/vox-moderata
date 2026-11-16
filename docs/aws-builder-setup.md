@@ -142,7 +142,12 @@ only roles owned by this script and never changes their trust or other policies.
   stages when it creates them, which the deployment role could not do. The owner
   asked that role limits blocking development be corrected rather than worked
   around. The roles now allow:
-  - the deployment role to tag and untag the bound HTTP API's own resources;
+  - the deployment role to perform any API Gateway action on the bound HTTP
+    API's sub-resources (stages, routes, integrations, authorizers). API Gateway
+    checks an unpublished `apigateway:TagResource` action when CloudFormation
+    tags a new stage, and IAM policy validation rejects that name, so this one
+    statement uses a wildcard action limited to that API. The API itself stays
+    limited to read and update;
   - the deployment role to use Lambda's runtime-management, recursion, and
     code-signing configuration actions on the one API function, which
     CloudFormation's Lambda handler uses;

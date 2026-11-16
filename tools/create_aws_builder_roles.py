@@ -119,9 +119,11 @@ def identity_policies(account, ids=None):
             "cloudfront:UpdateDistribution", "cloudfront:ListTagsForResource", "cloudfront:TagResource", "cloudfront:UntagResource"], distribution),
         statement("ManageExistingOriginAccessControl", ["cloudfront:GetOriginAccessControl", "cloudfront:UpdateOriginAccessControl"], oac),
         statement("ManageExistingHttpApi", ["apigateway:GET", "apigateway:PATCH", "apigateway:PUT"], api),
-        statement("ManageApiChildren", ["apigateway:GET", "apigateway:POST", "apigateway:PATCH", "apigateway:PUT", "apigateway:DELETE"], api + "/*"),
-        # CloudFormation tags taggable API resources, such as stages, on creation.
-        statement("TagApiResources", ["apigateway:TagResource", "apigateway:UntagResource"], [api, api + "/*"]),
+        # Stages, routes, integrations, and authorizers of the one bound API. API Gateway
+        # also checks an unpublished apigateway:TagResource action when CloudFormation
+        # tags a new stage; IAM policy validation rejects that name, so this one
+        # statement uses a wildcard action, limited to the bound API's sub-resources.
+        statement("ManageApiChildren", "apigateway:*", api + "/*"),
         statement("ManageApiTags", ["apigateway:GET", "apigateway:PUT", "apigateway:DELETE"],
                   [f"arn:aws:apigateway:{REGION}::/tags/{quote(api, safe='')}",
                    f"arn:aws:apigateway:{REGION}::/tags/{quote(api, safe='')}%2F*"]),
@@ -173,7 +175,7 @@ def identity_policies(account, ids=None):
     conditional_statements = {
         "DistributionId": {"RefreshSite", "ManageExistingDistribution"},
         "OriginAccessControlId": {"ManageExistingOriginAccessControl"},
-        "HttpApiId": {"ManageExistingHttpApi", "ManageApiChildren", "TagApiResources", "ManageApiTags"},
+        "HttpApiId": {"ManageExistingHttpApi", "ManageApiChildren", "ManageApiTags"},
         "UserPoolId": {"ManageOwnerAuthenticationConfiguration", "ReadCognitoDomainMetadata"},
     }
     omitted = set().union(*(sids for key, sids in conditional_statements.items() if key not in ids))
@@ -258,8 +260,7 @@ def simulation_cases(account, ids=None):
         (DEPLOYER, "iam:PutRolePolicy", role(BUILDER), {}, False),
         (DEPLOYER, "apigateway:POST", api + "/routes", {}, "HttpApiId" in ids),
         (DEPLOYER, "apigateway:POST", f"arn:aws:apigateway:{REGION}::/apis/unrelated/routes", {}, False),
-        (DEPLOYER, "apigateway:TagResource", api + "/stages", {}, "HttpApiId" in ids),
-        (DEPLOYER, "apigateway:TagResource", f"arn:aws:apigateway:{REGION}::/apis/unrelated/stages", {}, False),
+        (DEPLOYER, "apigateway:DELETE", api, {}, False),
         (BUILDER, "cloudformation:DescribeType", "*", region, True),
         (DEPLOYER, "cloudfront:UpdateDistribution", f"arn:aws:cloudfront::{account}:distribution/{ids.get('DistributionId', 'UNBOUND')}", {}, "DistributionId" in ids),
         (DEPLOYER, "cloudfront:UpdateDistribution", f"arn:aws:cloudfront::{account}:distribution/UNRELATED", {}, False),
