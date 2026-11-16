@@ -9,56 +9,48 @@ The local folder is labelled `TTS` and the GitHub repository is named
 
 ## Status
 
-Product discovery with a working, disposable local spike, built for one
-English-speaking reader who listens eyes-free first. The spike captures public
-webpages and PDFs, preserves source structure and links, OCRs article
-screenshots, emits exact sentence spans, generates sentence-level Windows SAPI
-audio, and builds a mobile-sized local player with lock-screen controls that can
-be served to a phone over home Wi-Fi. No production framework, parser,
-OCR engine, speech vendor, cloud provider, or canonical data model has been
-selected. The next deployment target is a hosted web experience usable from the
-same URL on Android and desktop; native Android is a fallback if browser limits
-become material.
+Product discovery with a working, disposable spike, built for one
+English-speaking reader who listens eyes-free first. The local pipeline captures
+public webpages and PDFs, preserves source structure and links, OCRs article
+screenshots, emits exact sentence spans, prepares narration, and generates
+sentence-level audio. A private hosted reader on AWS plays published documents
+on the owner's phone and computer, with lock-screen controls. The AWS stack is
+adopted provisionally; no production framework, parser, OCR engine, speech
+vendor, or canonical data model has been selected. Native Android remains a
+fallback if browser limits become material.
 
 Polly Neural Joanna is the lead prototype voice, and Windows Zira is the free
-local fallback. Narration preparation (quiet references, table announcements,
-and other spoken-text rules) has so far run only on a 20-item listening sample.
-The per-document players still use the segmenter's spoken text, so they read
-parenthetical citations and full HTML tables aloud; footnote bodies are already
-kept out of linear narration and shown on demand. Experiment details and costs
-are in [`docs/research/`](docs/research/).
+local fallback. `prepare-document` applies narration preparation (quiet
+references, table announcements, and a reviewed per-document policy) to whole
+documents; players built directly by `synthesize-sapi` still use the
+segmenter's spoken text. Experiment details and costs are in
+[`docs/research/`](docs/research/).
 
 ## Current focus
 
-Now: the first hosted milestone, the
-[phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md) over
-the internet. The Hidden Messages paper is prepared for listening (references and
-prompt appendices announced and skipped, AI-written equation readings) and voiced
-in Polly Joanna. The private reader is deployed on AWS (CloudFront, Cognito
-sign-in, an HTTP API with one Lambda, and private S3 storage) and the paper is
-published to it; outside checks pass. The owner's phone test is next.
-Cross-device resume follows.
+The private hosted reader is live on AWS (CloudFront, Cognito sign-in, an HTTP
+API with one Lambda, and private S3 storage). It holds the Hidden Messages paper,
+prepared for listening (references and prompt appendices announced and skipped,
+AI-written equation readings) and voiced in Polly Joanna. The owner's first listen
+on the Pixel, on 2026-11-15, went well; the
+[phone test record](docs/research/2026-11-14-phone-lock-screen-test.md#results)
+has the feedback and the changes made from it.
+
+Not built yet: notes on sentences, cross-device resume, compressed audio, and a
+library of more than one document. Polly spending so far is USD 0.65 of a USD 5
+allowance; the USD 50/month hosting target is a planning and alert threshold.
+Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
 Recently finished: the Polly-versus-Zira listening comparison, the narration
 preparation sample, and extraction fixes that stop silent text loss and keep
 quotations and footnotes distinct.
 
-After the phone test, the first hosted version will play documents prepared on
-the owner's computer, with private sign-in and cross-device resume. Local agents
-should be able to provision and change this project's hosting infrastructure
-using a separate builder role. The [first-pass design](docs/first-hosted-version.md) and
-[role specification](docs/aws-builder-role.md) describe the AWS service scope
-and permission boundaries. The [IAM-only setup](docs/aws-builder-setup.md) is
-complete, and the local `dense-reader-builder` profile has been verified. No
-hosting resources have been created. Hosting grants needing generated resource
-IDs will be bound separately when those resources exist.
-
-The initial cost target is USD 50/month, treated as a usage-dependent planning
-and alert threshold. Next: resolve the generated-ID service grants before hosting
-provision. Full-document narration preparation
-and real-phone background/media-control testing remain
-implementation requirements. Unresolved choices are on the
-[decision log's Open list](docs/decisions.md#open).
+Local agents provision and change the hosting infrastructure with a separate
+builder role. The [hosted design](docs/first-hosted-version.md),
+[role specification](docs/aws-builder-role.md),
+[role setup](docs/aws-builder-setup.md), and
+[foundation setup](docs/aws-foundation-setup.md) describe the service scope,
+permission boundaries, and the administrator steps already taken.
 
 ## Product direction
 

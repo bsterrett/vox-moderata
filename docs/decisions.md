@@ -66,7 +66,8 @@ For the player and any browser or operating-system media controls:
 - A visible replay control restarts the current sentence directly.
 - Volume buttons continue to control volume and are not repurposed.
 
-(Amended by “Skip a section with two quick Next presses” below.)
+(Amended by “Skip a section with two quick Next presses” and “Previous early in
+a sentence returns to the one that ended” below.)
 
 This is deliberately temporary and should be tuned through use rather than
 treated as settled interaction design.
@@ -364,8 +365,10 @@ deferred until hosting is deliberately provisioned.
 
 Continuous playback and stopping after each sentence are equal modes with no
 default. The player remembers the last mode used for each document and offers a
-large one-tap switch. This supersedes the provisional stop-after-sentence default
-in “Provide two switchable sentence progression modes”.
+large one-tap switch. On first use, before any mode has been chosen, it starts in
+stop-after-each-sentence mode. This supersedes the provisional
+stop-after-sentence default in “Provide two switchable sentence progression
+modes”.
 
 Reasons: the owner expects to switch between the modes while listening to most
 documents and doubts any document will be heard entirely one sentence at a time.
@@ -484,6 +487,10 @@ Consequences: the owner's CloudShell session is needed once before the API and
 sign-in can be deployed. Budget alerts are delayed notifications, not a spending
 cap.
 
+Update 2026-11-15: deployed and published. The first deployment needed one role
+correction, recorded under “Role updates” in [aws-builder-setup.md](aws-builder-setup.md).
+The owner's first listen on the Pixel went well.
+
 ### 2026-11-15 — Prepare the Hidden Messages paper for listening
 
 The paper is narrated with these document-level rules, held in a reviewed policy
@@ -521,6 +528,24 @@ the appendices.
 
 Consequences: two quick presses can no longer skip exactly two sentences. The
 behavior mirrors Previous and is to be tuned through use.
+
+### 2026-11-15 — Previous early in a sentence returns to the one that ended
+
+Previous within the first three seconds of a sentence goes to the preceding
+sentence instead of restarting the one that has just begun. Later in a sentence,
+or after a stop at a sentence boundary, Previous still restarts the current
+sentence, and a second press within two seconds still goes back one more. The
+three-second window is provisional. This amends the provisional control mapping.
+
+Reasons: in the first hosted listen, the owner often pressed Previous to hear the
+sentence that had just ended, but the next sentence had already begun, so
+Previous restarted the new sentence instead, sometimes several times.
+
+Alternatives considered: keeping the literal restart behavior, which is the
+standard media-player convention.
+
+Consequences: restarting a sentence during its first three seconds needs the
+on-screen Replay button, which was made larger at the same time.
 
 ## Open
 

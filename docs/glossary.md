@@ -65,7 +65,8 @@ should not change without a decision-log entry.
 ## Narration behavior
 
 - **Progression mode:** **stop after each sentence** (`manual`) or
-  **continuous**. Neither is the default.
+  **continuous**. Neither is preferred: the player opens in the last mode used,
+  starting in stop-after-each-sentence on first use.
 - **Audio format A / B:** one audio file per sentence (A), or one track per
   section with silence between sentences (B). Both are being compared on the
   phone.

@@ -266,12 +266,8 @@ def test_player_page_wires_controls_to_navigation(browser, tmp_path) -> None:
     page.locator("#play").click()
     assert active() == "2"
 
-    page.locator("#previous").click()
-    page.locator("#previous").click()
-    assert active() == "1"
-
     page.reload()
-    assert active() == "1"
+    assert active() == "2"
     assert page.locator("#mode").get_attribute("data-mode") == "manual"
     assert not errors, errors
     page.close()
@@ -402,9 +398,7 @@ def test_lock_screen_actions_follow_the_control_mapping(browser, tmp_path) -> No
         "album": "2 / 3 · Stop after each sentence · B",
     }
 
-    # Previous restarts the sentence; a second press within two seconds goes back.
-    page.evaluate("window.__mediaActions.previoustrack()")
-    assert _active(page) == "1"
+    # Sentence 1 has only just started, so lock-screen Previous goes back to sentence 0.
     page.evaluate("window.__mediaActions.previoustrack()")
     assert _active(page) == "0"
 
@@ -473,10 +467,150 @@ def test_page_labels_ai_readings_and_keeps_skipped_text_visible(browser, tmp_pat
     write_player(document, {"units": units}, tmp_path)
     page, errors = _open(browser, tmp_path / "player.html")
 
-    assert page.locator(".ai-reading").inner_text() == "AI-generated reading: P one"
-    assert page.locator(".passage").first.inner_text() == r"We measure \(P_{1}\)."
+    assert page.locator(".ai-reading").inner_text() == "AI-written reading: P_{1} read as “P one”"
+    assert page.locator(".passage").first.inner_text() == "We measure P_{1}."
+    assert page.locator(".passage code.math").first.inner_text() == "P_{1}"
     assert page.locator(".announcement").inner_text() == "Heard as: “References, 2 entries, skipped.”"
     assert page.locator("details.skipped summary").inner_text() == "Not narrated · 2 passages"
     assert page.locator("details.skipped p").all_text_contents() == ["Smith 2022.", "Jones 2021."]
     assert not errors, errors
     page.close()
+
+
+def test_previous_soon_after_a_sentence_starts_goes_back(navigation) -> None:
+    early, late, unknown = (
+        run(navigation, [{"type": "previous", "now": 50_000, "elapsed": elapsed}], index=3)[0]["effects"]
+        for elapsed in (1.2, 4.0, None)
+    )
+    assert early == [load(2, True)]
+    assert late == [{"type": "restart"}]
+    assert unknown == [{"type": "restart"}]
+
+
+def test_previous_after_a_stop_replays_the_sentence_that_ended(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    page.locator("#format").select_option("A")
+    page.locator("#next").click()
+    assert _active(page) == "1"
+    page.locator("#audio").evaluate("audio => audio.dispatchEvent(new Event('ended'))")
+    _wait_for_status(page, "Paused after")
+
+    # Stopped after sentence 1: Previous replays sentence 1.
+    page.locator("#previous").click()
+    assert _active(page) == "1"
+    page.locator("#play").click()  # pause the replay
+    page.locator("#audio").evaluate("audio => audio.dispatchEvent(new Event('ended'))")
+    _wait_for_status(page, "Paused after")
+    page.wait_for_timeout(2100)  # outside the double-press window
+
+    # Play moves on to sentence 2; Previous right away returns to sentence 1.
+    page.locator("#play").click()
+    assert _active(page) == "2"
+    page.locator("#previous").click()
+    assert _active(page) == "1"
+    assert not errors, errors
+    page.close()
+
+
+def test_figures_open_full_size_in_the_page(browser, tmp_path) -> None:
+    source = SourceRef(source_kind="html", source_url="https://example.test/paper", locator="/p")
+    (tmp_path / "audio").mkdir()
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images" / "fig.png").write_bytes(b"\x89PNG")
+    _silent_wav(tmp_path / "audio" / "unit-0.wav")
+    blocks = [
+        Block(id="block-0", order=0, kind="image", text="Figure", source=SourceRef(
+            source_kind="html", source_url=source.source_url, locator="/img", attributes={"local_image_path": "images/fig.png"})),
+        Block(id="block-1", order=1, kind="paragraph", text="Caption.", source=source),
+    ]
+    units = [{"unit_id": "unit-0", "kind": "sentence", "text": "Caption.", "spoken_text": "Caption.", "block_id": "block-1",
+              "audio_path": "audio/unit-0.wav", "source": {"source_kind": "html", "source_url": source.source_url,
+                                                          "locator": "/p", "attributes": {}}}]
+    document = SpikeDocument(slug="paper", source_url=source.source_url, resolved_url=source.source_url, title="Paper",
+                             blocks=blocks, narration_units=[])
+    write_player(document, {"units": units}, tmp_path)
+    page, errors = _open(browser, tmp_path / "player.html")
+    assert page.locator(".visual a").count() == 0  # no link that could expire
+    page.locator(".visual img").click()
+    assert "expanded" in page.locator(".visual").get_attribute("class")
+    page.keyboard.press("Escape")
+    assert "expanded" not in page.locator(".visual").get_attribute("class")
+    assert not errors, errors
+    page.close()
+
+
+def _recovery_page(tmp_path: Path, media_script: str) -> Path:
+    """A player whose media resolver the test controls, as the hosted shell's would be."""
+    import json as _json
+
+    from dense_reader.player import player_payload, render_page
+
+    player = _player(tmp_path)
+    document_payload = _json.loads(player.read_text(encoding="utf-8").split('type="application/json">', 1)[1].split("</script>", 1)[0])
+    scripts = "\n".join([
+        f"<script>{NAVIGATION_JS}</script>",
+        f"<script>{(Path(__import__('dense_reader').__file__).parent / 'web' / 'player.js').read_text(encoding='utf-8')}</script>",
+        f"<script>window.__data = {_json.dumps(document_payload)};\n{media_script}\nstartPlayer(window.__data, window.__media);</script>",
+    ])
+    page = render_page(title="Recovery", head="", styles="", body_class="", account="", scripts=scripts)
+    path = tmp_path / "recovery.html"
+    path.write_text(page, encoding="utf-8")
+    return path
+
+
+def test_recovery_reloads_without_playing_when_the_reader_had_paused(browser, tmp_path) -> None:
+    # Links are broken until recover() is called, as after a link expires.
+    media = """window.__calls = 0; window.__fixed = false;
+    window.__media = {
+      url: (path) => (window.__fixed ? path : 'missing/' + path),
+      recover: () => { window.__calls += 1; window.__fixed = true; return Promise.resolve(); },
+    };"""
+    page, errors = _open_raw(browser, _recovery_page(tmp_path, media))
+    page.wait_for_function("window.__calls === 1 && !document.querySelector('#audio').src.includes('missing/')")
+    page.wait_for_function("document.querySelector('#audio').readyState >= 1")
+    assert page.evaluate("document.querySelector('#audio').paused")
+    assert not errors, errors
+    page.close()
+
+
+def test_failed_recovery_waits_for_play_and_then_retries(browser, tmp_path) -> None:
+    media = """window.__calls = 0; window.__online = false; window.__fixed = false;
+    window.__media = {
+      url: (path) => (window.__fixed ? path : 'missing/' + path),
+      recover: () => {
+        window.__calls += 1;
+        if (!window.__online) return Promise.reject(new Error('offline'));
+        window.__fixed = true;
+        return Promise.resolve();
+      },
+    };"""
+    page, errors = _open_raw(browser, _recovery_page(tmp_path, media))
+    _wait_for_status(page, "press Play to try again")
+    page.wait_for_timeout(500)
+    assert page.evaluate("window.__calls") == 1  # one automatic retry, then it waits
+
+    page.evaluate("window.__online = true")
+    page.locator("#play").click()
+    page.wait_for_function("window.__calls === 2 && !document.querySelector('#audio').src.includes('missing/')")
+    page.wait_for_function("!document.querySelector('#audio').paused")
+    assert not errors, errors
+    page.close()
+
+
+def test_a_lasting_error_does_not_retry_forever(browser, tmp_path) -> None:
+    media = """window.__calls = 0;
+    window.__media = { url: (path) => 'missing/' + path, recover: () => { window.__calls += 1; return Promise.resolve(); } };"""
+    page, errors = _open_raw(browser, _recovery_page(tmp_path, media))
+    _wait_for_status(page, "press Play to try again")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.__calls") == 1
+    assert not errors, errors
+    page.close()
+
+
+def _open_raw(browser, path: Path):
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(path.as_uri())
+    return page, errors

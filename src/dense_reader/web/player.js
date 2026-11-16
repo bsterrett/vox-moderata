@@ -23,6 +23,10 @@ let audioRole = null; // 'unit' (format A), 'gap' (format A table silence), or '
 let loadedPath = null;
 let boundaryHandled = false;
 let followingPlayback = false;
+let playIntent = false; // whether the reader expects audio to be playing
+let recovering = false;
+let automaticRetries = 0;
+const MAX_AUTOMATIC_RETRIES = 1;
 const storageKey = `dense-reader-spike:${data.sourceUrl}`;
 const lastModeKey = 'dense-reader-spike:last-mode';
 function readStorage(key, fallback) {
@@ -50,6 +54,32 @@ for (const [sectionIndex, section] of (tracks?.sections || []).entries()) {
 }
 // Sections start at heading units; two quick Next presses jump to the next one.
 const sectionStarts = data.units.flatMap((unit, index) => (unit.kind === 'heading' ? [index] : []));
+// LaTeX in source text is shown as notation without its \( \) or \[ \] delimiters.
+const LATEX = /\\\((.+?)\\\)|\\\[(.+?)\\\]/gs;
+function appendWithNotation(element, text) {
+  let last = 0;
+  for (const match of text.matchAll(LATEX)) {
+    element.append(text.slice(last, match.index));
+    const code = document.createElement('code');
+    code.className = 'math';
+    code.textContent = match[1] ?? match[2];
+    element.append(code);
+    last = match.index + match[0].length;
+  }
+  element.append(text.slice(last));
+}
+// Plain one-line text for the status line and the lock screen.
+function displayText(text) {
+  return text.replace(LATEX, (match, inline, display) => inline ?? display);
+}
+function notationText(fragment) {
+  return fragment.replace(/^\\[(\[]|\\[)\]]$/g, '');
+}
+// A reading that only repeats the symbol (Q read as "Q") needs no note.
+function differsFromNotation(reading) {
+  const squash = (value) => value.replace(/[\s{}_\\]/g, '').toLowerCase();
+  return squash(notationText(reading.original)) !== squash(reading.reading);
+}
 // Links come from untrusted pages; only follow web, mail, and same-scheme relative targets.
 const allowedProtocols = new Set(['http:', 'https:', 'mailto:', location.protocol]);
 function safeHref(value) {
@@ -109,22 +139,17 @@ for (const [blockIndex, block] of data.blocks.entries()) {
       const nextNarratedBlock = data.blocks.slice(blockIndex + 1).find((candidate) => unitsByBlock.has(candidate.id));
       if (nextNarratedBlock) figure.dataset.relatedBlock = nextNarratedBlock.id;
     }
-    const imageUrl = media.url(imagePath);
     const image = document.createElement('img');
-    image.src = imageUrl;
+    image.src = media.url(imagePath);
     image.alt = attrs.alt || 'Source image for the following image-derived passage';
-    const imageLink = document.createElement('a');
-    const imageHref = safeHref(imageUrl);
-    if (imageHref) imageLink.href = imageHref;
-    imageLink.target = '_blank';
-    imageLink.title = 'Open source image full size';
-    imageLink.append(image);
+    image.title = 'Tap to view full size; tap again to close';
+    image.addEventListener('click', () => figure.classList.toggle('expanded'));
     const caption = document.createElement('figcaption');
     const figureLabel = attrs.caption_text || attrs.alt || attrs.title || block.text || 'Source visual';
     caption.textContent = attrs.ocr_line_count
       ? `Image-derived text · ${attrs.ocr_line_count} OCR lines`
       : (figureLabel.length > 180 ? `${figureLabel.slice(0, 177)}…` : figureLabel);
-    figure.append(imageLink, caption);
+    figure.append(image, caption);
     passages.append(figure);
   }
   if (attrs.links?.length) {
@@ -152,15 +177,22 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     const p = document.createElement(unit.kind === 'heading' ? 'h2' : 'p');
     p.className = `passage ${unit.kind === 'heading' ? 'heading' : ''} ${unit.source.source_kind === 'generated' ? 'generated' : ''}`;
     p.dataset.index = unitIndex;
-    p.textContent = unit.text;
+    appendWithNotation(p, unit.text);
     p.addEventListener('click', () => dispatch({ type: 'select', index: unitIndex, autoplay: false }));
     passages.append(p);
-    const readings = unit.source.attributes?.ai_readings || [];
+    const readings = (unit.source.attributes?.ai_readings || []).filter(differsFromNotation);
     if (readings.length) {
       // Generated wording is always labelled and shown beside the original notation.
       const note = document.createElement('p');
       note.className = 'ai-reading';
-      note.textContent = `AI-generated reading: ${readings.map((item) => item.reading).join(' · ')}`;
+      note.append('AI-written reading: ');
+      readings.forEach((item, position) => {
+        if (position) note.append('; ');
+        const code = document.createElement('code');
+        code.className = 'math';
+        code.textContent = notationText(item.original);
+        note.append(code, ` read as “${item.reading}”`);
+      });
       passages.append(note);
     }
     if (unit.source.attributes?.skipped_section_announcement) {
@@ -257,10 +289,11 @@ const mediaSession = 'mediaSession' in navigator ? navigator.mediaSession : null
 function updateMediaSession() {
   if (!mediaSession || typeof MediaMetadata === 'undefined') return;
   const unit = currentUnit();
+  const title = displayText(unit.text);
   const image = document.querySelector('.visual.active img');
   const artwork = image ? safeHref(image.getAttribute('src')) : null;
   mediaSession.metadata = new MediaMetadata({
-    title: unit.text.length > 160 ? `${unit.text.slice(0, 157)}…` : unit.text,
+    title: title.length > 160 ? `${title.slice(0, 157)}…` : title,
     artist: data.title,
     album: `${navigation.index + 1} / ${data.units.length} · ${MODE_LABELS[navigation.mode]} · ${format()}`,
     artwork: artwork ? [{ src: artwork }] : [],
@@ -279,12 +312,19 @@ function updatePositionState() {
   } catch (_) {}
 }
 function startPlayback() {
+  playIntent = true;
+  if (audio.error) {
+    // The current file failed to load; Play is the reader's request to try again.
+    automaticRetries = 0;
+    recoverAudio(true);
+    return;
+  }
   audio.play().catch((error) => {
     // A pause or source change that interrupts play() is expected; anything else
     // (such as a browser autoplay block) needs the reader to press Play.
     if (error && error.name === 'AbortError') return;
     setPlaying(false);
-    status.textContent = `Press Play to start audio · ${currentUnit().text}`;
+    status.textContent = `Press Play to start audio · ${displayText(currentUnit().text)}`;
   });
 }
 function loadUnit(index, autoplay) {
@@ -294,15 +334,18 @@ function loadUnit(index, autoplay) {
   document.querySelectorAll('.passage').forEach((p) => p.classList.toggle('active', Number(p.dataset.index) === index));
   showVisual(unit, block);
   scrollToActive(true);
-  status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${unit.text}`;
+  status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${displayText(unit.text)}`;
   updateMediaSession();
   saveState();
   if (autoplay) startPlayback();
-  else audio.pause();
+  else {
+    playIntent = false;
+    audio.pause();
+  }
   media.prefetch?.(upcomingPaths(index));
 }
 function startGap(seconds) {
-  status.textContent = `${currentUnit().text} · continuing in ${seconds} seconds`;
+  status.textContent = `${displayText(currentUnit().text)} · continuing in ${seconds} seconds`;
   setPlaying(true);
   // Format B tracks already contain the silence; checkBoundary continues at its end.
   if (format() === 'B') return;
@@ -325,14 +368,15 @@ function applyEffect(effect) {
   switch (effect.type) {
     case 'load': loadUnit(effect.index, effect.autoplay); break;
     case 'play': startPlayback(); break;
-    case 'pause': audio.pause(); break;
+    case 'pause': playIntent = false; audio.pause(); break;
     case 'restart': loadAudio(navigation.index, false); startPlayback(); break;
     case 'cancelAdvance': cancelGap(); break;
     case 'scheduleAdvance': startGap(effect.seconds); break;
     case 'stoppedAtBoundary':
+      playIntent = false;
       audio.pause();
       setPlaying(false);
-      status.textContent = `Paused after ${currentUnit().text}`;
+      status.textContent = `Paused after ${displayText(currentUnit().text)}`;
       break;
   }
 }
@@ -367,11 +411,17 @@ function checkBoundary(trackEnded = false) {
     followPlayback({ type: 'ended', pauseSeconds: pause });
   }
 }
+// Seconds of the current sentence already heard (Infinity once it has ended).
+function elapsedInSentence() {
+  if (navigation.stoppedAtBoundary || navigation.pendingAdvance || audioRole === 'gap') return Infinity;
+  if (audioRole === 'track') return audio.currentTime - (trackFor(navigation.index)?.start ?? 0);
+  return audio.ended ? Infinity : audio.currentTime;
+}
 // The same actions serve the on-screen buttons and the lock screen.
 const actions = {
   play: () => dispatch({ type: 'togglePlay', audioPaused: true }),
   pause: () => dispatch({ type: 'togglePlay', audioPaused: false }),
-  previoustrack: () => dispatch({ type: 'previous', now: Date.now() }),
+  previoustrack: () => dispatch({ type: 'previous', now: Date.now(), elapsed: elapsedInSentence() }),
   nexttrack: () => dispatch({ type: 'next', audioPaused: audio.paused, now: Date.now() }),
 };
 if (mediaSession) {
@@ -419,18 +469,34 @@ audio.addEventListener('ended', () => {
   else if (audioRole === 'track') checkBoundary(true);
   else followPlayback({ type: 'ended', pauseSeconds: inspectionPause(currentUnit()) });
 });
-let recovering = false;
-audio.addEventListener('error', () => {
-  // A link that expired while the phone was locked: refresh links and reload this sentence.
-  if (!media.recover || recovering) return;
+// Refresh links (hosted) and reload the current sentence, playing only if the
+// reader expected playback.
+function recoverAudio(autoplay) {
+  if (recovering) return;
   recovering = true;
-  status.textContent = `Reloading audio · ${currentUnit().text}`;
-  media.recover().then(() => {
+  status.textContent = `Reloading audio · ${displayText(currentUnit().text)}`;
+  Promise.resolve(media.recover ? media.recover() : null).then(() => {
     loadedPath = null;
-    dispatch({ type: 'select', index: navigation.index, autoplay: true });
+    dispatch({ type: 'select', index: navigation.index, autoplay });
   }).catch(() => {
-    status.textContent = 'Audio could not be loaded. Check the connection and press Play.';
+    setPlaying(false);
+    status.textContent = 'Audio could not be loaded. Check the connection, then press Play to try again.';
   }).finally(() => { recovering = false; });
+}
+audio.addEventListener('error', () => {
+  // For example, a link that expired while the phone was locked. Retry once on our
+  // own; after that, wait for the reader to press Play so a lasting error cannot loop.
+  if (automaticRetries < MAX_AUTOMATIC_RETRIES) {
+    automaticRetries += 1;
+    recoverAudio(playIntent);
+    return;
+  }
+  setPlaying(false);
+  status.textContent = 'Audio could not be loaded. Check the connection, then press Play to try again.';
+});
+audio.addEventListener('playing', () => { automaticRetries = 0; });
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') document.querySelectorAll('.visual.expanded').forEach((figure) => figure.classList.remove('expanded'));
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') scrollToActive(false);

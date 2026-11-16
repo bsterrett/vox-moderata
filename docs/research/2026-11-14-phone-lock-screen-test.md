@@ -48,14 +48,16 @@ Android is needed.
   sentence.
 - **Lock screen:**
   - play/pause, previous, and next follow the provisional control mapping;
+  - Previous in the first three seconds of a sentence goes back to the
+    preceding one (added after the first listen);
   - two Next presses within two seconds skip to the next section;
   - the track title is the current sentence;
   - the subtitle shows the position, mode, and format, for example
     “153 / 266 · Continuous · B”;
   - when a figure or table is active, it is the artwork.
 - **Screen:** a large one-tap mode switch, audio-format and table-gap choices, and
-  the active passage scrolled into view on unlock. Neither mode is the default;
-  the player opens in the last mode used.
+  the active passage scrolled into view on unlock. The player opens in the last
+  mode used; on first use it starts in stop-after-each-sentence mode.
 
 ## Checklist
 
@@ -109,4 +111,30 @@ to run over the internet. `serve` remains useful for checks on the computer.
 
 ## Results
 
-Pending the owner's test.
+### First listen, 2026-11-15
+
+The owner listened on the Pixel, exploring features rather than following the
+checklist, and reported that the test went very well. Feedback:
+
+- **Notes:** the owner wants to leave a note on a specific sentence, sometimes as
+  feedback on this app and sometimes as research notes on the document. Whether
+  these are one feature or two is open.
+- **Replay:** the on-screen replay control should be bigger. Done: it is now a
+  labelled button the size of Play.
+- **Previous:** pressing Previous just after a new sentence began restarted the
+  new sentence, when the owner wanted the one that had just ended. Done: Previous
+  in a sentence's first three seconds now goes back (decision 2026-11-15; the
+  window is provisional).
+- **AI readings:** the note under a sentence read “AI-generated reading: Q · A”
+  while the sentence showed `\(Q\)` and `\(A\)`. Done: notation is shown without
+  LaTeX delimiters, and the note lists only readings that differ from the
+  notation, each beside its expression.
+
+A separate review of the hosted player found, and this round fixed: audio
+recovery no longer starts playback the reader had paused; after a failed
+recovery, Play retries, and an error that persists stops after one automatic
+retry; full-size figures open inside the page from the already-loaded image, so
+no signed link can expire; and the docs now agree on what is deployed.
+
+Checklist items not yet reported: which audio format was used, whether the
+lock-screen controls survived long stops, and the table gap length.

@@ -6,10 +6,19 @@ private sign-in and cross-device resume. Local agents must be able to provision
 and change this project's hosting infrastructure as well as publish code and
 documents. These scope choices were confirmed on 2026-11-14.
 
-The AWS components below are proposed iteration choices. The owner selected
-USD 50/month as an initial planning and alert target, with the expectation that
-cost varies with usage. This planning choice does not itself authorize a hosting
-deployment or expand the existing USD 1 speech-test allowance.
+The owner adopted the AWS components below provisionally on 2026-11-15 and
+authorized their deployment and a USD 5 Polly allowance (decision log: “Start
+the hosted version with the phone test”). USD 50/month remains an initial
+planning and alert target; cost varies with usage.
+
+Status (2026-11-15): the reader is deployed and the Hidden Messages paper is
+published; the owner's first phone listen went well. Not built yet: the library
+beyond one document, cross-device resume (the DynamoDB progress table), and
+notes. The first milestone deviates from this design in three recorded ways: it
+reuses the spike player's plain JavaScript with a hand-written PKCE sign-in
+instead of TypeScript and a maintained OpenID Connect client; it keeps the
+refresh token in browser storage; and the administrator created the resources
+with AWS-generated IDs in a separate foundation stack.
 
 ## The first reading loop
 
@@ -36,7 +45,8 @@ hostname, and small replaceable adapters. Retain the existing Python pipeline
 locally. Build the browser player with TypeScript, ordinary HTML audio, and
 Media Session integration; no UI framework is necessary for this first pass.
 Use a small Python Lambda for the private API and CloudFormation for reproducible
-infrastructure. Record these technical choices as accepted before implementation.
+infrastructure. (These choices were recorded as provisionally accepted on
+2026-11-15.)
 
 | Component | Proposed service | Responsibility |
 | --- | --- | --- |
@@ -74,8 +84,10 @@ history never do. See [AWS origin access control documentation](https://docs.aws
 
 Use Cognito authorization code with PKCE and a browser client without a client
 secret. Register exact callback/logout URLs and validate OAuth state with a
-maintained OIDC client. Initially retain tokens in memory, accepting sign-in again
-after a full browser restart. API Gateway validates issuer, audience, expiry,
+maintained OIDC client. Keep the access token in memory and the refresh token in
+browser storage, protected by a strict content security policy, so the reader
+stays signed in for 90 days (decision 2026-11-15; the first milestone uses a
+small hand-written PKCE flow). API Gateway validates issuer, audience, expiry,
 and an access-token scope. API code additionally checks the configured owner's
 immutable Cognito `sub`, not just membership in the pool. Disable public sign-up;
 the owner account is established during setup.
@@ -175,14 +187,13 @@ a hard account spending ceiling; see [AWS Budgets limitations](https://docs.aws.
 
 ## Implementation order and acceptance
 
-1. The [IAM-only role setup](aws-builder-setup.md) and local access verification
-   are complete. Record accepted technical choices and execution allowances within
-   the USD 50 planning target. Before hosting provision, resolve the administrator binding
-   step for services with generated IDs; those grants are initially omitted.
-2. Publish the smallest private player with a synthetic bundle. Test the phone's
-   locked-screen reading loop before expanding the interface.
-3. Integrate full-document narration preparation and validate/publish the
-   acceptance corpus, respecting the separate speech allowance.
+1. Done: the [IAM-only role setup](aws-builder-setup.md), the recorded
+   technical choices and allowances, and the
+   [foundation setup](aws-foundation-setup.md) that bound the generated IDs.
+2. Done: a private player, published with the Hidden Messages paper rather than
+   a synthetic bundle, and a first phone listen.
+3. Partly done: full-document narration preparation runs for the paper; the rest
+   of the acceptance corpus is not published.
 4. Add the library and revision-aware progress synchronization. Verify signed-out
    requests fail for documents, manifests, figures, audio, and progress.
 5. Exercise interrupted publication, expired URLs, resegmentation, conflicting

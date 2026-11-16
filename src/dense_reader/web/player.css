@@ -26,6 +26,13 @@ button { min-width: 3.2rem; font-weight: 700; }
 #mode[data-mode="continuous"] { background: #2f6f5e; color: white; }
 #mode[data-mode="manual"] { background: #e8e1d3; color: #181818; }
 #play { min-width: 6.2rem; background: #f4b942; color: #181818; }
+#play, #replay { min-height: 3.4rem; font-size: 1.15rem; }
+#replay { min-width: 7rem; background: #cfe3dc; color: #181818; }
+.passage code.math { font: .95em ui-monospace, SFMono-Regular, Consolas, monospace; padding: 0 .15em; border-radius: .25em; background: #0000000d; }
+.visual img { cursor: zoom-in; }
+.visual.expanded { position: fixed; inset: 0; z-index: 20; margin: 0; border-radius: 0; overflow: auto; background: #111; }
+.visual.expanded img { max-height: none; max-width: 100%; cursor: zoom-out; }
+.visual.expanded figcaption { color: #ddd; }
 .settings { margin-top: .55rem; font-size: .9rem; }
 .settings label { display: flex; gap: .35rem; align-items: center; }
 @media (prefers-color-scheme: dark) {

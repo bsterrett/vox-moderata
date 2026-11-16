@@ -2,6 +2,9 @@ const PlayerNavigation = (() => {
   // A second Previous or Next within this window goes back a sentence or skips a section.
   const DOUBLE_PREVIOUS_MS = 2000;
   const DOUBLE_NEXT_MS = 2000;
+  // Previous this soon after a sentence starts means the reader wanted the one that
+  // just ended (provisional; decision 2026-11-15).
+  const PREVIOUS_GRACE_SECONDS = 3;
   function clampIndex(count, index) {
     return Math.max(0, Math.min(count - 1, Number.isInteger(index) ? index : 0));
   }
@@ -69,7 +72,8 @@ const PlayerNavigation = (() => {
       }
       case 'previous': {
         const now = Number(event.now);
-        const moveBack = now - state.lastPreviousAt < DOUBLE_PREVIOUS_MS;
+        const justStarted = typeof event.elapsed === 'number' && event.elapsed < PREVIOUS_GRACE_SECONDS;
+        const moveBack = justStarted || now - state.lastPreviousAt < DOUBLE_PREVIOUS_MS;
         state.lastPreviousAt = now;
         if (moveBack) select(state, state.index - 1, true, effects);
         else restart(state, effects);
@@ -109,5 +113,5 @@ const PlayerNavigation = (() => {
     }
     return { state, effects };
   }
-  return { create, reduce, DOUBLE_PREVIOUS_MS, DOUBLE_NEXT_MS };
+  return { create, reduce, DOUBLE_PREVIOUS_MS, DOUBLE_NEXT_MS, PREVIOUS_GRACE_SECONDS };
 })();

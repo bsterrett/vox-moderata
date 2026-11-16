@@ -3,8 +3,11 @@
 The separate [builder-role design](aws-builder-role.md) and
 [CloudShell setup](aws-builder-setup.md) cover provisioning the first hosted
 application and publishing locally prepared documents. The builder role has been
-created and local assumption verified. It does not rename or broaden the Polly
-test role below; hosted infrastructure remains unprovisioned.
+created and local assumption verified, and the hosted reader has been
+provisioned with it ([foundation setup](aws-foundation-setup.md)). It does not
+rename or broaden the Polly test role below. Whole-document synthesis for the
+hosted reader uses the builder profile and a spend ledger against the USD 5
+allowance recorded on 2026-11-15.
 
 ## Current state
 
