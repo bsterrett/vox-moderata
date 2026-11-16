@@ -16,6 +16,17 @@ STACK_NAME = "dense-reader-dev"
 REGION = "us-west-2"
 FUNCTION_NAME = "dense-reader-dev-api"
 LOG_GROUP = f"/aws/lambda/{FUNCTION_NAME}"
+STATE_TABLE = "dense-reader-dev-state"
+API_ROUTES = {
+    "LibraryRoute": "GET /library",
+    "DocumentRoute": "GET /documents/{documentId}",
+    "PositionGetRoute": "GET /documents/{documentId}/position",
+    "PositionPutRoute": "PUT /documents/{documentId}/position",
+    "NotesGetRoute": "GET /documents/{documentId}/notes",
+    "NotesPostRoute": "POST /documents/{documentId}/notes",
+    "NotePatchRoute": "PATCH /documents/{documentId}/notes/{noteId}",
+    "NoteDeleteRoute": "DELETE /documents/{documentId}/notes/{noteId}",
+}
 RUNTIME_ROLE = "DenseReaderApiRuntimeRole"
 SCOPE = "dense-reader/read"
 TAGS = [{"Key": "Project", "Value": "dense-reader"}, {"Key": "Environment", "Value": "dev"}]
@@ -148,6 +159,26 @@ def template() -> dict:
                     "PolicyDocument": {"Version": "2012-10-17", "Statement": [_deny_insecure_transport("DeployBucket")]},
                 },
             },
+            "StateTable": {
+                "Type": "AWS::DynamoDB::Table",
+                "DeletionPolicy": "Retain",
+                "UpdateReplacePolicy": "Retain",
+                "Properties": {
+                    "TableName": STATE_TABLE,
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "AttributeDefinitions": [
+                        {"AttributeName": "pk", "AttributeType": "S"},
+                        {"AttributeName": "sk", "AttributeType": "S"},
+                    ],
+                    "KeySchema": [
+                        {"AttributeName": "pk", "KeyType": "HASH"},
+                        {"AttributeName": "sk", "KeyType": "RANGE"},
+                    ],
+                    "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
+                    "DeletionProtectionEnabled": True,
+                    "Tags": TAGS,
+                },
+            },
             "ApiLogGroup": {
                 "Type": "AWS::Logs::LogGroup",
                 "DeletionPolicy": "Retain",
@@ -160,7 +191,7 @@ def template() -> dict:
                     "UserPoolId": {"Ref": "UserPoolId"},
                     "Identifier": SCOPE.split("/")[0],
                     "Name": "Dense reader API",
-                    "Scopes": [{"ScopeName": SCOPE.split("/")[1], "ScopeDescription": "Read the owner's library"}],
+                    "Scopes": [{"ScopeName": SCOPE.split("/")[1], "ScopeDescription": "Read and annotate the owner's library"}],
                 },
             },
             "WebClient": {
@@ -208,6 +239,7 @@ def template() -> dict:
                     "Code": {"S3Bucket": {"Ref": "DeployBucket"}, "S3Key": {"Ref": "CodeKey"}},
                     "Environment": {"Variables": {
                         "CONTENT_BUCKET": {"Ref": "ContentBucket"},
+                        "STATE_TABLE": {"Ref": "StateTable"},
                         "OWNER_SUB": {"Ref": "OwnerSub"},
                         "URL_TTL_SECONDS": "3600",
                     }},
@@ -248,8 +280,7 @@ def template() -> dict:
                     "PayloadFormatVersion": "2.0",
                 },
             },
-            "LibraryRoute": route("GET /library"),
-            "DocumentRoute": route("GET /documents/{documentId}"),
+            **{name: route(key) for name, key in API_ROUTES.items()},
             "DefaultStage": {
                 "Type": "AWS::ApiGatewayV2::Stage",
                 "Condition": has_code,
@@ -266,6 +297,7 @@ def template() -> dict:
             "ContentBucket": {"Value": {"Ref": "ContentBucket"}},
             "DeployBucket": {"Value": {"Ref": "DeployBucket"}},
             "WebClientId": {"Value": {"Ref": "WebClient"}},
+            "StateTable": {"Value": {"Ref": "StateTable"}},
             "SignInDomain": {"Value": {"Fn::Sub": "https://dense-reader-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"}},
         },
     }

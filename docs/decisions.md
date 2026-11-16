@@ -92,7 +92,8 @@ as a quotation, but the source boundary must remain represented in the data.
 
 Notes, highlights, bookmarks, questions, and comprehension checks are outside the
 first implementation. They remain a documented follow-up area rather than being
-rejected from the product.
+rejected from the product. (Narrowed by “Keep reading position and notes in
+DynamoDB”: notes on sentences are now built.)
 
 ### 2026-11-13 — Use a provisional free/local extraction spike
 
@@ -547,6 +548,43 @@ standard media-player convention.
 Consequences: restarting a sentence during its first three seconds needs the
 on-screen Replay button, which was made larger at the same time.
 
+### 2026-11-15 — Keep reading position and notes in DynamoDB
+
+After the first hosted listen, the owner asked to leave notes on sentences and
+chose:
+
+- **One notes feature.** Each note is marked *Research* (about the document) or
+  *Feedback* (about this app), written in the same way and exported separately.
+- **A Note button** for the current sentence, plus a long press on a sentence on a
+  touchscreen as a shortcut. The phone keyboard's microphone handles dictation.
+  No separate “mark now, write later” action.
+- **Storage in AWS.** Notes and the reading position share one on-demand DynamoDB
+  table, `dense-reader-dev-state` (renamed from the planned
+  `dense-reader-dev-progress`). Each note is anchored to the document version,
+  the narration unit, and the exact sentence text, so it can be found again after
+  re-segmentation.
+- **Position sync.** The player saves its position at sentence changes and
+  pauses. Each save names the revision it replaces; when another device has saved
+  since, the reader is offered that position (“Go there” or “Stay here”) rather
+  than having either overwritten or chosen automatically. A browser with no saved
+  position starts where the other device left off.
+- **Export.** `export-notes` writes notes as Markdown, by default feedback notes,
+  into the ignored `runs/notes/`, for agents to act on.
+
+Reasons: DynamoDB stores small per-document records for cents a month, supports
+the conditional writes that cross-device saves need, and needs no servers or
+private networking. The hosted design had already planned it for resume.
+
+Alternatives considered: RDS (an always-on database with a monthly minimum of
+roughly USD 12–15 and private networking for Lambda, or a paused serverless
+version that takes seconds to wake); S3 objects (clumsy for small edits and
+conflicting saves); two separate note features; a quick mark to annotate later.
+
+Consequences: the API role gains Query and DeleteItem on the table, the builder
+gains read-only access for export, and the foundation API accepts `POST`,
+`PATCH`, and `DELETE` from the reader. These are applied by rerunning the
+foundation script. Notes are private reading state, like the position.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -562,6 +600,7 @@ on-screen Replay button, which was made larger at the same time.
 - Per-run deployment/speech allowances and per-document speech ceiling within
   the initial USD 50/month planning target
 - Storage and synchronization mechanisms, including conflict handling
+  (settled provisionally for one reader on 2026-11-15)
 - Whether quotations normally use subtle semantic/prosody cues or explicit
   “quote/end quote” cues
 - Detailed narration policies for equations, code, and figure references

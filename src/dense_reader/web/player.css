@@ -22,7 +22,28 @@ h1 { font: 700 clamp(1.5rem, 5vw, 2.5rem)/1.12 Georgia, serif; }
 .controls, .settings { max-width: 52rem; margin: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; }
 button, select { min-height: 2.8rem; border: 0; border-radius: 1.4rem; padding: 0 .9rem; font: inherit; }
 button { min-width: 3.2rem; font-weight: 700; }
-#mode { display: block; width: 100%; max-width: 52rem; min-height: 3.6rem; margin: 0 auto .6rem; border-radius: .9rem; font-size: 1.15rem; }
+.top-row { display: flex; gap: .5rem; max-width: 52rem; margin: 0 auto .6rem; }
+#mode { flex: 1; min-height: 3.6rem; border-radius: .9rem; font-size: 1.15rem; }
+#note { min-height: 3.6rem; border-radius: .9rem; background: #e8e1d3; color: #181818; }
+.resume { max-width: 52rem; margin: 0 auto .6rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.resume[hidden] { display: none; }
+.resume span { flex: 1 1 100%; }
+.resume button { min-height: 2.6rem; background: #e8e1d3; color: #181818; }
+.note-list { margin: -.3rem .85rem .7rem; }
+.note-entry { display: block; width: 100%; margin: .3rem 0; padding: .45rem .6rem; text-align: left; font: .95rem/1.4 system-ui, sans-serif; font-weight: 400; border-radius: .5rem; background: #fdf8e8; color: #222; border-left: 3px solid #c7a12e; white-space: pre-wrap; }
+.note-entry.feedback { background: #eef4fb; border-left-color: #4a78b5; }
+.note-entry b { font-weight: 700; }
+.notes-summary { margin: .5rem 0 1rem; }
+.notes-summary button { display: block; width: 100%; margin: .3rem 0; text-align: left; font-weight: 400; min-height: 2.4rem; background: #e8e1d3; color: #181818; border-radius: .5rem; }
+dialog.note-editor { width: min(40rem, 94vw); border: 0; border-radius: .9rem; padding: 1rem; }
+dialog.note-editor::backdrop { background: #0008; }
+.note-editor blockquote { margin: 0 0 .8rem; padding-left: .7rem; border-left: 3px solid #aaa; font: 1rem/1.45 Georgia, serif; }
+.note-editor fieldset { border: 0; padding: 0; margin: 0 0 .6rem; display: flex; gap: 1rem; }
+.note-editor textarea { width: 100%; min-height: 8rem; font: 1rem/1.45 system-ui, sans-serif; padding: .5rem; border-radius: .5rem; }
+.note-editor .actions { display: flex; gap: .5rem; justify-content: flex-end; margin-top: .7rem; flex-wrap: wrap; }
+.note-editor .actions .danger { margin-right: auto; background: #f3d6d0; color: #5c1a0c; }
+.note-editor .actions .primary { background: #f4b942; color: #181818; }
+.note-editor .message { min-height: 1.2rem; color: #8a2b14; font-size: .9rem; }
 #mode[data-mode="continuous"] { background: #2f6f5e; color: white; }
 #mode[data-mode="manual"] { background: #e8e1d3; color: #181818; }
 #play { min-width: 6.2rem; background: #f4b942; color: #181818; }
@@ -50,6 +71,8 @@ button { min-width: 3.2rem; font-weight: 700; }
 .account button { min-height: 2.4rem; background: #e8e1d3; color: #181818; }
 .loading .dock, .loading main { display: none; }
 @media (prefers-color-scheme: dark) {
+  .note-entry { background: #3a3420; color: #eee; }
+  .note-entry.feedback { background: #23303f; }
   .ai-reading, .announcement { color: #c2b5f0; }
   .skipped { color: #bbb; }
   .account { color: #bbb; }

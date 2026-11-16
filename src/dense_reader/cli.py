@@ -226,6 +226,14 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--document-id", required=True)
     publish_parser.add_argument("--profile", default="dense-reader-builder")
 
+    export_parser = subparsers.add_parser(
+        "export-notes", help="Export the owner's notes on a published document as Markdown"
+    )
+    export_parser.add_argument("--document-id", required=True)
+    export_parser.add_argument("--kind", choices=["feedback", "research", "all"], default="feedback")
+    export_parser.add_argument("--output", type=Path, help="Defaults to runs/notes/<document>-<kind>.md")
+    export_parser.add_argument("--profile", default="dense-reader-builder")
+
     player_parser = subparsers.add_parser(
         "build-player",
         help="Rebuild section tracks and player.html from a run's existing audio",
@@ -445,6 +453,28 @@ def main() -> None:
             f"this run ${manifest['estimated_cost_this_run_usd']:.4f}; "
             f"ledger ${manifest['ledger_total_usd']:.4f} of ${args.allowance_usd:.2f}"
         )
+        return
+
+    if args.command == "export-notes":
+        from .hosting.deploy import stack_outputs
+        from .hosting.notes_export import fetch_notes, render_markdown, state_table
+
+        session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
+        outputs = stack_outputs(session.client("cloudformation"))
+        catalog = json.loads(
+            session.client("s3").get_object(Bucket=outputs["ContentBucket"], Key="library/catalog.json")["Body"].read()
+        )
+        titles = {entry["id"]: entry["title"] for entry in catalog["documents"]}
+        notes = fetch_notes(state_table(session), args.document_id)
+        output = args.output or Path("runs/notes") / f"{args.document_id}-{args.kind}.md"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(
+            render_markdown(titles.get(args.document_id, args.document_id), args.document_id, args.kind, notes),
+            encoding="utf-8",
+            newline="\n",
+        )
+        count = sum(args.kind == "all" or note["kind"] == args.kind for note in notes)
+        print(f"{count} {args.kind} notes written to {output}")
         return
 
     if args.command in {"hosting-deploy", "publish-site", "publish-document"}:

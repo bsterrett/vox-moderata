@@ -3,7 +3,12 @@
 //   media.url(path)         -> URL for audio or image elements (sync)
 //   media.prefetch(paths)   -> start downloading upcoming files (optional)
 //   media.recover()         -> promise; refresh expired links after a load error (optional)
-function startPlayer(data, media) {
+// `store` keeps notes and, when hosted, the synchronized reading position:
+//   store.version, store.position          -> published version and saved position (or null)
+//   store.savePosition(position)           -> promise of {conflict: newerPosition} or {}
+//   store.listNotes(), addNote(note), updateNote(id, changes), deleteNote(id) -> promises
+// Without a store, notes are kept in this browser only.
+function startPlayer(data, media, store) {
 const tracks = data.sectionTracks;
 const audio = document.querySelector('#audio');
 const passages = document.querySelector('#passages');
@@ -36,6 +41,8 @@ function writeStorage(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
 }
 const savedState = readStorage(storageKey, {});
+store = store || createLocalStore(`${storageKey}:notes`);
+const device = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'phone' : 'computer';
 // Neither mode is the default: use this document's last mode, else the last mode used anywhere.
 const startMode = [savedState.mode, readStorage(lastModeKey, null)].find((value) => value in MODE_LABELS) || 'manual';
 if (!tracks) formatSelect.querySelector('option[value="B"]').disabled = true;
@@ -201,6 +208,16 @@ for (const [blockIndex, block] of data.blocks.entries()) {
       note.textContent = `Heard as: “${unit.spoken_text}”`;
       passages.append(note);
     }
+    const noteList = document.createElement('div');
+    noteList.className = 'note-list';
+    noteList.dataset.notesFor = unitIndex;
+    passages.append(noteList);
+    // A long press on a touchscreen opens a note for that sentence.
+    p.addEventListener('contextmenu', (event) => {
+      if (event.pointerType !== 'touch') return;
+      event.preventDefault();
+      openNoteEditor(unitIndex, null);
+    });
   }
 }
 function showVisual(unit, block) {
@@ -215,7 +232,10 @@ let navigation = PlayerNavigation.create(data.units.length, { index: savedState.
 function currentUnit() { return data.units[navigation.index]; }
 function format() { return formatSelect.value === 'B' && tracks ? 'B' : 'A'; }
 function saveState() {
-  writeStorage(storageKey, { index: navigation.index, mode: navigation.mode, speed: speed.value, format: format(), gap: gapSelect.value });
+  writeStorage(storageKey, {
+    index: navigation.index, mode: navigation.mode, speed: speed.value, format: format(), gap: gapSelect.value,
+    saved_at: new Date().toISOString(),
+  });
   writeStorage(lastModeKey, navigation.mode);
 }
 // Seconds of silence after a unit in continuous mode: the reader's table gap for
@@ -337,6 +357,7 @@ function loadUnit(index, autoplay) {
   status.textContent = `${index + 1} / ${data.units.length} · ${unit.kind.replaceAll('_', ' ')} · ${displayText(unit.text)}`;
   updateMediaSession();
   saveState();
+  schedulePositionSync();
   if (autoplay) startPlayback();
   else {
     playIntent = false;
@@ -368,13 +389,14 @@ function applyEffect(effect) {
   switch (effect.type) {
     case 'load': loadUnit(effect.index, effect.autoplay); break;
     case 'play': startPlayback(); break;
-    case 'pause': playIntent = false; audio.pause(); break;
+    case 'pause': playIntent = false; audio.pause(); syncPositionNow(); break;
     case 'restart': loadAudio(navigation.index, false); startPlayback(); break;
     case 'cancelAdvance': cancelGap(); break;
     case 'scheduleAdvance': startGap(effect.seconds); break;
     case 'stoppedAtBoundary':
       playIntent = false;
       audio.pause();
+      syncPositionNow();
       setPlaying(false);
       status.textContent = `Paused after ${displayText(currentUnit().text)}`;
       break;
@@ -500,7 +522,235 @@ document.addEventListener('keydown', (event) => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') scrollToActive(false);
+  else syncPositionNow();
 });
+
+// ---- Reading position shared between devices -------------------------------------------
+const resume = document.querySelector('#resume');
+let syncTimer = null;
+let syncInFlight = false;
+let syncAgain = false;
+let conflictPending = false;
+function positionRecord() {
+  const unit = currentUnit();
+  return {
+    version: store.version || 'local',
+    unit_id: unit.unit_id,
+    unit_index: navigation.index,
+    block_id: unit.block_id,
+    sentence: unit.text.slice(0, 4000),
+    mode: navigation.mode,
+    device,
+    saved_at: new Date().toISOString(),
+  };
+}
+// Find a saved sentence again: same unit and text, else the same text anywhere.
+function unitIndexFor(anchor) {
+  if (!anchor) return null;
+  const same = data.units[anchor.unit_index];
+  if (same && same.unit_id === anchor.unit_id && same.text.slice(0, 4000) === anchor.sentence) return anchor.unit_index;
+  const found = data.units.findIndex((unit) => unit.text.slice(0, 4000) === anchor.sentence);
+  return found >= 0 ? found : null;
+}
+function schedulePositionSync() {
+  if (!store.savePosition || syncTimer) return;
+  syncTimer = setTimeout(syncPositionNow, 4000);
+}
+async function syncPositionNow() {
+  clearTimeout(syncTimer);
+  syncTimer = null;
+  if (!store.savePosition || conflictPending) return;
+  if (syncInFlight) {
+    syncAgain = true;
+    return;
+  }
+  syncInFlight = true;
+  try {
+    const result = await store.savePosition(positionRecord());
+    if (result?.conflict) offerPosition(result.conflict);
+  } catch (_) {
+    // Offline or signed out: the next sentence change or pause tries again.
+  } finally {
+    syncInFlight = false;
+    if (syncAgain && !conflictPending) {
+      syncAgain = false;
+      syncPositionNow();
+    }
+  }
+}
+// Another device saved a different place: let the reader choose rather than guessing.
+function offerPosition(position) {
+  const index = unitIndexFor(position);
+  if (index === null || index === navigation.index) return;
+  conflictPending = true;
+  const where = position.device === device ? 'In another window' : `On your ${position.device}`;
+  document.querySelector('#resume-text').textContent =
+    `${where} you were at sentence ${index + 1}: “${displayText(data.units[index].text).slice(0, 90)}”`;
+  resume.hidden = false;
+  document.querySelector('#resume-go').onclick = () => {
+    resume.hidden = true;
+    conflictPending = false;
+    dispatch({ type: 'select', index, autoplay: false });
+  };
+  document.querySelector('#resume-stay').onclick = () => {
+    resume.hidden = true;
+    conflictPending = false;
+    syncPositionNow();
+  };
+}
+
+// ---- Notes ------------------------------------------------------------------------------
+const NOTE_KIND_LABELS = { research: 'Research', feedback: 'Feedback' };
+const lastKindKey = 'dense-reader-spike:last-note-kind';
+let notes = [];
+const editor = document.createElement('dialog');
+editor.className = 'note-editor';
+editor.innerHTML = `
+  <blockquote></blockquote>
+  <fieldset><legend hidden>Kind of note</legend>
+    <label><input type="radio" name="note-kind" value="research"> Research</label>
+    <label><input type="radio" name="note-kind" value="feedback"> Feedback on the app</label>
+  </fieldset>
+  <textarea maxlength="10000" aria-label="Note text" placeholder="Type, or use the keyboard's microphone"></textarea>
+  <div class="message" role="status"></div>
+  <div class="actions">
+    <button type="button" class="danger" data-action="delete">Delete</button>
+    <button type="button" data-action="cancel">Cancel</button>
+    <button type="button" class="primary" data-action="save">Save</button>
+  </div>`;
+document.body.append(editor);
+const editorText = editor.querySelector('textarea');
+const editorMessage = editor.querySelector('.message');
+let editing = null; // { unitIndex, note }
+function openNoteEditor(unitIndex, note) {
+  editing = { unitIndex, note };
+  editor.querySelector('blockquote').textContent = displayText(data.units[unitIndex].text);
+  const kind = note?.kind || readStorage(lastKindKey, 'research');
+  editor.querySelectorAll('input[name="note-kind"]').forEach((input) => { input.checked = input.value === kind; });
+  editorText.value = note?.text || '';
+  editorMessage.textContent = '';
+  editor.querySelector('[data-action="delete"]').hidden = !note;
+  editor.showModal();
+  editorText.focus();
+}
+function anchorFor(unitIndex) {
+  const unit = data.units[unitIndex];
+  return {
+    version: store.version || 'local',
+    unit_id: unit.unit_id,
+    unit_index: unitIndex,
+    block_id: unit.block_id,
+    sentence: unit.text.slice(0, 4000),
+  };
+}
+editor.addEventListener('click', async (event) => {
+  const action = event.target.dataset?.action;
+  if (!action) return;
+  if (action === 'cancel') {
+    editor.close();
+    return;
+  }
+  const { unitIndex, note } = editing;
+  const kind = editor.querySelector('input[name="note-kind"]:checked')?.value || 'research';
+  try {
+    if (action === 'delete') {
+      await store.deleteNote(note.id);
+      notes = notes.filter((item) => item.id !== note.id);
+    } else {
+      const text = editorText.value.trim();
+      if (!text) {
+        editorMessage.textContent = 'Write something first, or press Cancel.';
+        return;
+      }
+      writeStorage(lastKindKey, kind);
+      if (note) {
+        const updated = await store.updateNote(note.id, { kind, text });
+        notes = notes.map((item) => (item.id === note.id ? updated : item));
+      } else {
+        notes = [...notes, await store.addNote({ kind, text, anchor: anchorFor(unitIndex) })];
+      }
+    }
+    editor.close();
+    renderNotes();
+  } catch (_) {
+    editorMessage.textContent = 'The note could not be saved. Check the connection and try again; your text is still here.';
+  }
+});
+function noteButton(note, withSentence) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `note-entry ${note.kind}`;
+  const label = document.createElement('b');
+  label.textContent = `✎ ${NOTE_KIND_LABELS[note.kind] || 'Note'}`;
+  button.append(label, ` · ${note.text}`);
+  if (withSentence) button.append(`\n“${displayText(note.anchor.sentence).slice(0, 120)}”`);
+  return button;
+}
+const summary = document.createElement('details');
+summary.className = 'notes-summary';
+passages.before(summary);
+function renderNotes() {
+  document.querySelectorAll('.note-list').forEach((list) => list.replaceChildren());
+  summary.replaceChildren();
+  const heading = document.createElement('summary');
+  heading.textContent = `Your notes · ${notes.length}`;
+  summary.append(heading);
+  summary.hidden = notes.length === 0;
+  for (const note of notes) {
+    const index = unitIndexFor(note.anchor);
+    const inline = noteButton(note, false);
+    inline.addEventListener('click', () => openNoteEditor(index ?? navigation.index, note));
+    if (index !== null) document.querySelector(`[data-notes-for="${index}"]`)?.append(inline);
+    const listed = noteButton(note, true);
+    listed.addEventListener('click', () => {
+      if (index !== null) dispatch({ type: 'select', index, autoplay: false });
+    });
+    summary.append(listed);
+  }
+}
+document.querySelector('#note').addEventListener('click', () => openNoteEditor(navigation.index, null));
+store.listNotes().then((list) => { notes = list || []; renderNotes(); }).catch(() => {
+  summary.hidden = false;
+  summary.replaceChildren(Object.assign(document.createElement('summary'), { textContent: 'Notes could not be loaded' }));
+});
+
+// Start where the reader left off. A newer place saved on another device is offered, not imposed.
+const serverIndex = unitIndexFor(store.position);
+if (serverIndex !== null && savedState.saved_at === undefined) navigation = { ...navigation, index: serverIndex };
 renderMode();
 loadUnit(navigation.index, false);
+if (serverIndex !== null && savedState.saved_at !== undefined && serverIndex !== navigation.index
+    && String(store.position.saved_at) > String(savedState.saved_at)) {
+  offerPosition(store.position);
+}
+}
+
+// Notes kept in this browser only, for the local player.
+function createLocalStore(key) {
+  const read = () => {
+    try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) { return []; }
+  };
+  const write = (notes) => {
+    try { localStorage.setItem(key, JSON.stringify(notes)); } catch (_) {}
+  };
+  const newId = () => (crypto.randomUUID ? crypto.randomUUID().replaceAll('-', '') : `${Date.now()}${Math.random()}`.replace('.', ''));
+  return {
+    version: null,
+    position: null,
+    listNotes: async () => read(),
+    async addNote(note) {
+      const now = new Date().toISOString();
+      const saved = { ...note, id: newId(), created_at: now, updated_at: now };
+      write([...read(), saved]);
+      return saved;
+    },
+    async updateNote(id, changes) {
+      let updated = null;
+      write(read().map((note) => (note.id === id ? (updated = { ...note, ...changes, updated_at: new Date().toISOString() }) : note)));
+      return updated;
+    },
+    async deleteNote(id) {
+      write(read().filter((note) => note.id !== id));
+    },
+  };
 }

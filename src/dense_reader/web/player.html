@@ -15,7 +15,15 @@ __ACCOUNT__
   <section id="passages"></section>
 </main>
 <div class="dock">
-  <button id="mode" type="button"></button>
+  <div class="top-row">
+    <button id="mode" type="button"></button>
+    <button id="note" type="button" aria-label="Add a note to the current sentence">✎ Note</button>
+  </div>
+  <div class="resume" id="resume" hidden>
+    <span id="resume-text"></span>
+    <button id="resume-go" type="button">Go there</button>
+    <button id="resume-stay" type="button">Stay here</button>
+  </div>
   <div class="status" id="status" role="status">Ready</div>
   <div class="controls">
     <button id="previous" aria-label="Previous sentence; restarts this one after its first seconds">⏮</button>

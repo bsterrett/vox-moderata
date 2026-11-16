@@ -107,20 +107,55 @@
     }
     return accessToken;
   }
-  async function api(path) {
+  // Calls the private API. `allow` lists non-success statuses the caller handles itself.
+  async function call(path, { method = 'GET', body, allow = [] } = {}) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const headers = { Authorization: `Bearer ${await getAccessToken()}` };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
       const response = await fetch(config.apiEndpoint + path, {
-        headers: { Authorization: `Bearer ${await getAccessToken()}` },
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
         cache: 'no-store',
       });
       if (response.status === 401 && attempt === 0) {
         accessToken = null;
         continue;
       }
-      if (!response.ok) throw new Error(`Library service answered ${response.status}`);
-      return response.json();
+      if (!response.ok && !allow.includes(response.status)) {
+        throw new Error(`Library service answered ${response.status}`);
+      }
+      return response;
     }
     throw new SignInNeeded();
+  }
+  async function api(path, options) {
+    const response = await call(path, options);
+    return response.status === 204 ? null : response.json();
+  }
+
+  // Reading position and notes, kept by the API. Position saves name the revision they
+  // replace; a newer save from another device comes back as a conflict for the player.
+  function createStore(documentId, version, saved) {
+    const base = `/documents/${encodeURIComponent(documentId)}`;
+    let revision = saved.revision || 0;
+    return {
+      version,
+      position: saved.position,
+      async savePosition(position) {
+        const response = await call(`${base}/position`, { method: 'PUT', body: { position, revision }, allow: [409] });
+        const result = await response.json();
+        revision = result.revision;
+        return response.status === 409 ? { conflict: result.position } : {};
+      },
+      listNotes: async () => (await api(`${base}/notes`)).notes,
+      addNote: async (note) => (await api(`${base}/notes`, { method: 'POST', body: note })).note,
+      updateNote: async (id, changes) =>
+        (await api(`${base}/notes/${encodeURIComponent(id)}`, { method: 'PATCH', body: changes })).note,
+      async deleteNote(id) {
+        await api(`${base}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      },
+    };
   }
   function signOut() {
     writeRefresh(null);
@@ -193,12 +228,15 @@
     const entry = library.documents.find((item) => item.id === wanted) || library.documents[0];
     show(`Loading ${entry.title}…`);
     const details = await api(`/documents/${encodeURIComponent(entry.id)}`);
-    const response = await fetch(details.urls[details.data_path]);
+    const [response, saved] = await Promise.all([
+      fetch(details.urls[details.data_path]),
+      api(`/documents/${encodeURIComponent(entry.id)}/position`),
+    ]);
     if (!response.ok) throw new Error(`Document download answered ${response.status}`);
     const data = await response.json();
     show('Signed in', 'Sign out', signOut);
     document.body.classList.remove('loading');
-    startPlayer(data, createMedia(entry.id, details));
+    startPlayer(data, createMedia(entry.id, details), createStore(entry.id, details.version, saved));
   }
 
   async function main() {

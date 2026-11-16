@@ -36,8 +36,9 @@ on the Pixel, on 2026-11-15, went well; the
 [phone test record](docs/research/2026-11-14-phone-lock-screen-test.md#results)
 has the feedback and the changes made from it.
 
-Not built yet: notes on sentences, cross-device resume, compressed audio, and a
-library of more than one document. Polly spending so far is USD 0.65 of a USD 5
+Notes on sentences (marked Research or Feedback) and cross-device resume are
+built and tested locally; deploying them waits for the owner's foundation rerun.
+Not built yet: compressed audio and a library of more than one document. Polly spending so far is USD 0.65 of a USD 5
 allowance; the USD 50/month hosting target is a planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
@@ -159,6 +160,9 @@ uv run dense-reader hosting-deploy
 uv run dense-reader publish-site
 uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document-id hidden-messages
 ```
+
+`export-notes --document-id hidden-messages` writes the owner's feedback notes
+(or `--kind research` or `all`) as Markdown into the ignored `runs/notes/`.
 
 `hosting-deploy` creates or updates the `dense-reader-dev` stack in two steps
 (storage and sign-in client, then the API function and routes) through change

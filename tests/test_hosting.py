@@ -109,7 +109,14 @@ def test_stack_is_private_has_no_iam_and_matches_the_role_grants() -> None:
     assert function["FunctionName"] == stack.FUNCTION_NAME == "dense-reader-dev-api"
     assert function["Role"]["Fn::Sub"].endswith(f":role/{roles.RUNTIME}")
     assert resources["ApiLogGroup"]["Properties"]["LogGroupName"] == "/aws/lambda/dense-reader-dev-api"
-    for name in ("LibraryRoute", "DocumentRoute"):
+    table = resources["StateTable"]
+    assert table["Properties"]["TableName"] == stack.STATE_TABLE
+    assert f"table/{stack.STATE_TABLE}" in json.dumps(roles.identity_policies(ACCOUNT)[roles.RUNTIME])
+    assert table["DeletionPolicy"] == "Retain" and table["Properties"]["DeletionProtectionEnabled"] is True
+    assert table["Properties"]["BillingMode"] == "PAY_PER_REQUEST"
+    assert function["Environment"]["Variables"]["STATE_TABLE"] == {"Ref": "StateTable"}
+    assert {resources[name]["Properties"]["RouteKey"] for name in stack.API_ROUTES} == set(stack.API_ROUTES.values())
+    for name in stack.API_ROUTES:
         assert resources[name]["Properties"]["AuthorizationType"] == "JWT"
         assert resources[name]["Properties"]["AuthorizationScopes"] == [stack.SCOPE]
     client = resources["WebClient"]["Properties"]
@@ -335,3 +342,259 @@ def test_hosted_shell_signs_in_with_pkce_and_starts_the_player(tmp_path) -> None
         assert any(path.endswith(".wav") for path in state["content"])
         assert not problems, problems
         launched.close()
+
+
+
+class FakeTable:
+    """The subset of a DynamoDB Table resource the API uses, with its conditions."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], dict] = {}
+
+    @staticmethod
+    def _failed():
+        from botocore.exceptions import ClientError
+
+        return ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+
+    def _check(self, key, condition, values):
+        current = self.items.get(key)
+        if condition == "attribute_not_exists(pk)" and current is not None:
+            raise self._failed()
+        if condition == "attribute_exists(pk)" and current is None:
+            raise self._failed()
+        if condition == "revision = :expected" and (current is None or current["revision"] != values[":expected"]):
+            raise self._failed()
+
+    def get_item(self, Key):  # noqa: N803 - boto3 names
+        item = self.items.get((Key["pk"], Key["sk"]))
+        return {"Item": json.loads(json.dumps(item))} if item else {}
+
+    def put_item(self, Item, ConditionExpression=None, ExpressionAttributeValues=None):  # noqa: N803
+        key = (Item["pk"], Item["sk"])
+        self._check(key, ConditionExpression, ExpressionAttributeValues or {})
+        self.items[key] = json.loads(json.dumps(Item))
+
+    def delete_item(self, Key, ConditionExpression=None):  # noqa: N803
+        key = (Key["pk"], Key["sk"])
+        self._check(key, ConditionExpression, {})
+        self.items.pop(key, None)
+
+    def query(self, KeyConditionExpression, ExpressionAttributeValues, ExclusiveStartKey=None):  # noqa: N803
+        assert KeyConditionExpression == "pk = :pk AND begins_with(sk, :prefix)"
+        values = ExpressionAttributeValues
+        return {"Items": [json.loads(json.dumps(item)) for (pk, sk), item in sorted(self.items.items())
+                          if pk == values[":pk"] and sk.startswith(values[":prefix"])]}
+
+
+def _state_event(route: str, *, body=None, note_id=None, document_id="paper", sub=OWNER) -> dict:
+    event = _event(route, sub=sub, document_id=document_id)
+    if note_id is not None:
+        event["pathParameters"]["noteId"] = note_id
+    if body is not None:
+        event["body"] = json.dumps(body)
+    return event
+
+
+ANCHOR = {"version": "abcdef0123456789", "unit_id": "unit-00072", "unit_index": 72, "block_id": "block-00031",
+          "sentence": "The encoder returns E."}
+POSITION = {**ANCHOR, "mode": "continuous", "device": "phone", "saved_at": "2026-11-16T10:00:00.000+00:00"}
+
+
+def test_position_saves_refuse_to_overwrite_a_newer_save(library) -> None:
+    table = FakeTable()
+
+    def call(route, **kwargs):
+        response = api.handler(_state_event(route, **kwargs), s3=library, table=table)
+        return response["statusCode"], json.loads(response.get("body") or "null")
+
+    assert call("GET /documents/{documentId}/position") == (200, {"position": None, "revision": 0})
+    assert call("PUT /documents/{documentId}/position", body={"position": POSITION, "revision": 0}) == (200, {"revision": 1})
+    # A second device that still believes there is no saved position is refused and told the newer one.
+    other = {**POSITION, "unit_index": 3, "device": "computer"}
+    status, body = call("PUT /documents/{documentId}/position", body={"position": other, "revision": 0})
+    assert status == 409 and body == {"position": POSITION, "revision": 1}
+    assert call("PUT /documents/{documentId}/position", body={"position": other, "revision": 1}) == (200, {"revision": 2})
+    assert call("GET /documents/{documentId}/position") == (200, {"position": other, "revision": 2})
+
+    for bad in [{"position": {**POSITION, "mode": "fast"}, "revision": 2}, {"position": POSITION, "revision": -1},
+                {"position": {**POSITION, "sentence": "x" * 5000}, "revision": 2}]:
+        assert call("PUT /documents/{documentId}/position", body=bad)[0] == 400
+    event = _state_event("PUT /documents/{documentId}/position")
+    event["body"] = "not json"
+    assert api.handler(event, s3=library, table=table)["statusCode"] == 400
+
+
+def test_notes_can_be_added_listed_edited_and_deleted(library) -> None:
+    table = FakeTable()
+
+    def call(route, **kwargs):
+        response = api.handler(_state_event(route, **kwargs), s3=library, table=table)
+        return response["statusCode"], json.loads(response.get("body") or "null")
+
+    status, created = call("POST /documents/{documentId}/notes",
+                           body={"kind": "feedback", "text": "Make replay bigger.", "anchor": ANCHOR})
+    assert status == 201
+    note = created["note"]
+    assert re.fullmatch(r"[0-9a-f]{32}", note["id"]) and note["anchor"] == ANCHOR
+    call("POST /documents/{documentId}/notes", body={"kind": "research", "text": "Compare with CoT work.", "anchor": ANCHOR})
+
+    status, listed = call("GET /documents/{documentId}/notes")
+    assert status == 200 and [item["kind"] for item in listed["notes"]] == ["feedback", "research"]
+
+    status, edited = call("PATCH /documents/{documentId}/notes/{noteId}", note_id=note["id"],
+                          body={"kind": "research", "text": "Now a research note."})
+    assert status == 200 and edited["note"]["text"] == "Now a research note." and edited["note"]["kind"] == "research"
+    assert edited["note"]["created_at"] == note["created_at"]
+
+    assert call("DELETE /documents/{documentId}/notes/{noteId}", note_id=note["id"])[0] == 204
+    assert call("DELETE /documents/{documentId}/notes/{noteId}", note_id=note["id"])[0] == 404
+    assert call("PATCH /documents/{documentId}/notes/{noteId}", note_id="0" * 32, body={"text": "x"})[0] == 404
+    assert call("PATCH /documents/{documentId}/notes/{noteId}", note_id="../x", body={"text": "x"})[0] == 404
+    assert len(call("GET /documents/{documentId}/notes")[1]["notes"]) == 1
+
+    for bad in [{"kind": "todo", "text": "x", "anchor": ANCHOR}, {"kind": "research", "text": "", "anchor": ANCHOR},
+                {"kind": "research", "text": "x" * 10_001, "anchor": ANCHOR}, {"kind": "research", "text": "x"}]:
+        assert call("POST /documents/{documentId}/notes", body=bad)[0] == 400
+
+
+def test_reading_state_is_owner_only_and_for_published_documents(library) -> None:
+    table = FakeTable()
+    assert api.handler(_state_event("GET /documents/{documentId}/notes", sub="someone"), s3=library, table=table)["statusCode"] == 403
+    assert api.handler(_state_event("GET /documents/{documentId}/notes", document_id="unpublished"), s3=library, table=table)["statusCode"] == 404
+    assert table.items == {}
+
+
+
+def test_hosted_reader_syncs_position_and_notes(tmp_path) -> None:
+    from urllib.parse import urlparse
+
+    from dense_reader.capture import installed_browser
+
+    browser_path = installed_browser()
+    if browser_path is None:
+        pytest.skip("needs an installed Edge or Chrome")
+    from playwright.sync_api import sync_playwright
+
+    bundle, files = build_bundle(_run(tmp_path), "paper")
+    version = bundle["version"]
+    content = {f"/documents/paper/{version}/{path}": (source if isinstance(source, bytes) else source.read_bytes())
+               for path, source in files.items()}
+    site = {f"/{path.name}": path.read_bytes() for path in build_site(tmp_path / "site", CONFIG)}
+    elsewhere = {"version": version, "unit_id": "unit-2", "unit_index": 2, "block_id": "block-1", "sentence": "Second.",
+                 "mode": "manual", "device": "computer", "saved_at": "2030-01-01T00:00:00.000Z"}
+    server = {"revision": 1, "position": elsewhere, "notes": [], "puts": [], "posts": []}
+    cors = {"Access-Control-Allow-Origin": "https://reader.test"}
+
+    def handle(route, request):
+        url = urlparse(request.url)
+        origin = f"{url.scheme}://{url.netloc}"
+        if origin == "https://reader.test":
+            body = site.get("/index.html" if url.path == "/" else url.path)
+            kind = "text/html" if url.path == "/" else ("text/css" if url.path.endswith(".css") else "text/javascript")
+            return route.fulfill(status=200 if body else 404, body=body or b"", content_type=kind)
+        if url.geturl() == "https://auth.test/oauth2/token":
+            return route.fulfill(status=200, body=json.dumps({"access_token": "access", "expires_in": 3600}),
+                                 content_type="application/json", headers={"Access-Control-Allow-Origin": "*"})
+        if origin == "https://content.test":
+            return route.fulfill(status=200, body=content[url.path], headers=cors)
+        if origin != "https://api.test":
+            return route.abort()
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers={**cors, "Access-Control-Allow-Headers": "authorization, content-type",
+                                                       "Access-Control-Allow-Methods": "GET, PUT, POST, PATCH, DELETE"})
+
+        def reply(status, body=None):
+            return route.fulfill(status=status, body="" if body is None else json.dumps(body),
+                                 content_type="application/json", headers=cors)
+
+        path, method = url.path, request.method
+        if path == "/library":
+            return reply(200, {"documents": [{"id": "paper", "title": "Paper", "version": version}]})
+        if path == "/documents/paper":
+            return reply(200, {"id": "paper", "title": "Paper", "version": version, "data_path": "player-data.json",
+                               "expires_in": 3600, "urls": {item["path"]: f"https://content.test/documents/paper/{version}/{item['path']}"
+                                                            for item in bundle["objects"]}})
+        if path == "/documents/paper/position" and method == "GET":
+            return reply(200, {"position": server["position"], "revision": server["revision"]})
+        if path == "/documents/paper/position" and method == "PUT":
+            body = json.loads(request.post_data)
+            server["puts"].append(body)
+            if body["revision"] != server["revision"]:
+                return reply(409, {"position": server["position"], "revision": server["revision"]})
+            server["revision"] += 1
+            server["position"] = body["position"]
+            return reply(200, {"revision": server["revision"]})
+        if path == "/documents/paper/notes" and method == "GET":
+            return reply(200, {"notes": server["notes"]})
+        if path == "/documents/paper/notes" and method == "POST":
+            body = json.loads(request.post_data)
+            server["posts"].append(body)
+            note = {**body, "id": "a" * 32, "created_at": "2030-01-02T00:00:00Z", "updated_at": "2030-01-02T00:00:00Z"}
+            server["notes"].append(note)
+            return reply(201, {"note": note})
+        return reply(404, {"error": "not found"})
+
+    with sync_playwright() as playwright:
+        launched = playwright.chromium.launch(executable_path=str(browser_path), headless=True,
+                                              args=["--autoplay-policy=no-user-gesture-required"])
+        page = launched.new_page()
+        problems: list[str] = []
+        page.on("pageerror", lambda error: problems.append(str(error)))
+        page.add_init_script("localStorage.setItem('dense-reader:refresh-token', 'refresh')")
+        page.route("**/*", handle)
+        page.goto("https://reader.test/")
+        page.wait_for_selector(".passage.active")
+
+        # A fresh browser starts where the other device left off.
+        assert page.locator(".passage.active").get_attribute("data-index") == "2"
+
+        page.locator("#note").click()
+        page.locator("dialog.note-editor textarea").fill("Check this claim.")
+        page.locator("dialog.note-editor [data-action=save]").click()
+        page.wait_for_selector('[data-notes-for="2"] .note-entry')
+        [posted] = server["posts"]
+        assert posted["kind"] == "research"
+        assert posted["anchor"] == {"version": version, "unit_id": "unit-2", "unit_index": 2, "block_id": "block-1",
+                                    "sentence": "Second."}
+
+        # The position is saved shortly after the page settles, replacing revision 1.
+        page.wait_for_timeout(4500)
+        assert server["puts"][0]["revision"] == 1 and server["revision"] == 2
+
+        # Another device saves meanwhile; the next save here is refused and the reader chooses.
+        server["revision"] = 3
+        server["position"] = {**elsewhere, "unit_id": "unit-0", "unit_index": 0, "block_id": "block-0", "sentence": "Paper",
+                              "device": "phone", "saved_at": "2030-01-03T00:00:00.000Z"}
+        page.locator('.passage[data-index="1"]').click()
+        page.locator("#play").click()
+        page.wait_for_selector("#resume:not([hidden])")
+        assert "On your phone you were at sentence 1" in page.locator("#resume-text").inner_text()
+        page.locator("#resume-go").click()
+        assert page.locator(".passage.active").get_attribute("data-index") == "0"
+        assert not problems, problems
+        launched.close()
+
+
+
+def test_notes_export_as_markdown_by_kind() -> None:
+    from dense_reader.hosting.notes_export import fetch_notes, render_markdown
+
+    table = FakeTable()
+    for index, (kind, text) in enumerate([("feedback", "Replay should be bigger."), ("research", "Check Roger 2023."),
+                                          ("feedback", "Table gap too short.\nMaybe 10 s.")]):
+        note_id = f"{index:032x}"
+        table.items[("DOC#paper", f"NOTE#{note_id}")] = {
+            "pk": "DOC#paper", "sk": f"NOTE#{note_id}", "id": note_id, "kind": kind, "text": text,
+            "anchor": {**ANCHOR, "unit_index": 10 + index}, "created_at": f"2030-01-0{index + 1}T09:30:00.000+00:00",
+            "updated_at": f"2030-01-0{index + 1}T09:30:00.000+00:00",
+        }
+    notes = fetch_notes(table, "paper")
+    markdown = render_markdown("Paper", "paper", "feedback", notes)
+    assert markdown.startswith("# Feedback notes: Paper\n")
+    assert "2 notes, oldest first" in markdown
+    assert "## Sentence 11 · 2030-01-01 09:30 UTC" in markdown and "## Sentence 13" in markdown
+    assert "Check Roger" not in markdown
+    assert "> The encoder returns E." in markdown and "Table gap too short.\nMaybe 10 s." in markdown
+    everything = render_markdown("Paper", "paper", "all", notes)
+    assert "## Sentence 12 · research" in everything

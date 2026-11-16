@@ -614,3 +614,44 @@ def _open_raw(browser, path: Path):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(path.as_uri())
     return page, errors
+
+
+
+def test_notes_can_be_written_edited_and_deleted_on_a_sentence(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path))
+    page.locator("#next").click()  # sentence 1 is current
+
+    page.locator("#note").click()
+    dialog = page.locator("dialog.note-editor")
+    assert dialog.is_visible()
+    assert dialog.locator("blockquote").inner_text() == "A dense table is available for inspection."
+    dialog.locator("input[value=feedback]").check()
+    dialog.locator("textarea").fill("The table pause felt short.")
+    dialog.locator("[data-action=save]").click()
+    assert not dialog.is_visible()
+
+    inline = page.locator('[data-notes-for="1"] .note-entry')
+    assert inline.inner_text() == "✎ Feedback · The table pause felt short."
+    assert page.locator(".notes-summary summary").inner_text() == "Your notes · 1"
+
+    page.reload()  # the local player keeps notes in this browser
+    inline = page.locator('[data-notes-for="1"] .note-entry')
+    inline.click()
+    dialog.locator("input[value=research]").check()
+    dialog.locator("textarea").fill("Compare with table 2.")
+    dialog.locator("[data-action=save]").click()
+    assert inline.inner_text() == "✎ Research · Compare with table 2."
+
+    # A long press on a touchscreen opens a note for that sentence, not the current one.
+    page.locator('.passage[data-index="2"]').evaluate(
+        "element => element.dispatchEvent(new PointerEvent('contextmenu', { pointerType: 'touch', bubbles: true, cancelable: true }))"
+    )
+    assert dialog.locator("blockquote").inner_text() == "Third sentence."
+    assert dialog.locator("input[value=research]").is_checked()  # the last kind used
+    dialog.locator("[data-action=cancel]").click()
+
+    inline.click()
+    dialog.locator("[data-action=delete]").click()
+    assert page.locator(".note-entry").count() == 0
+    assert not errors, errors
+    page.close()
