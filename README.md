@@ -30,10 +30,13 @@ are in [`docs/research/`](docs/research/).
 
 ## Current focus
 
-The [phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md)
-player is built: lock-screen controls, two audio formats, and a table gap played
-as real silence. Serving it to the phone over home Wi-Fi failed, so its checklist
-moves to the first hosted version.
+Now: the first hosted milestone, the
+[phone lock-screen test](docs/research/2026-11-14-phone-lock-screen-test.md) over
+the internet. The Hidden Messages paper is prepared for listening (references and
+prompt appendices announced and skipped, AI-written equation readings) and voiced
+in Polly Joanna. The private site, API, sign-in, and publishing commands are
+built and tested locally; deployment waits for the owner's one-time
+[foundation setup](docs/aws-foundation-setup.md). Cross-device resume follows.
 
 Recently finished: the Polly-versus-Zira listening comparison, the narration
 preparation sample, and extraction fixes that stop silent text loss and keep
@@ -145,6 +148,29 @@ Python may accept network connections; allow private networks only. The server
 answers only home-network addresses. The
 [phone test protocol](docs/research/2026-11-14-phone-lock-screen-test.md) lists
 what to check.
+
+### Publish to the private hosted reader
+
+These commands use the `dense-reader-builder` profile (`AWS_CONFIG_FILE` must
+point at the ignored `.aws/config`) and read the administrator's foundation
+outputs from the ignored `.aws/dense-reader-hosting.json`. The Polly step prints
+its cost without `--execute`, and refuses work past the run cap or the owner's
+allowance recorded in the spend ledger.
+
+```powershell
+uv run dense-reader prepare-document --run-dir 'runs\preventing-hidden-reasoning-html' `
+    --output-dir 'runs\hidden-messages' --fetch-figures `
+    --policy 'corpus\narration\preventing-hidden-reasoning-html.json'
+uv run dense-reader synthesize-polly-run --run-dir 'runs\hidden-messages' --max-cost-usd 1 --allowance-usd 5 --execute
+uv run dense-reader hosting-deploy
+uv run dense-reader publish-site
+uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document-id hidden-messages
+```
+
+`hosting-deploy` creates or updates the `dense-reader-dev` stack in two steps
+(storage and sign-in client, then the API function and routes) through change
+sets run by the deployment role. Document bundles are immutable; the library
+catalog changes last.
 
 ### Rebuild after code changes
 

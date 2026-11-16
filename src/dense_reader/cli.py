@@ -209,6 +209,23 @@ def build_parser() -> argparse.ArgumentParser:
     polly_run_parser.add_argument("--ledger", type=Path, default=Path("runs/polly-spend-ledger.jsonl"))
     polly_run_parser.add_argument("--execute", action="store_true")
 
+    hosting_deploy_parser = subparsers.add_parser(
+        "hosting-deploy",
+        help="Create or update the dense-reader-dev stack and API code with the builder role",
+    )
+    hosting_deploy_parser.add_argument("--profile", default="dense-reader-builder")
+
+    site_parser = subparsers.add_parser("publish-site", help="Build and publish the hosted reader's code")
+    site_parser.add_argument("--profile", default="dense-reader-builder")
+    site_parser.add_argument("--build-dir", type=Path, default=Path("runs/site"))
+
+    publish_parser = subparsers.add_parser(
+        "publish-document", help="Publish a synthesized run to the private library as an immutable bundle"
+    )
+    publish_parser.add_argument("--run-dir", type=Path, required=True)
+    publish_parser.add_argument("--document-id", required=True)
+    publish_parser.add_argument("--profile", default="dense-reader-builder")
+
     player_parser = subparsers.add_parser(
         "build-player",
         help="Rebuild section tracks and player.html from a run's existing audio",
@@ -427,6 +444,35 @@ def main() -> None:
             f"{manifest['unit_count']} units, {manifest['total_duration_seconds']:.0f} seconds; "
             f"this run ${manifest['estimated_cost_this_run_usd']:.4f}; "
             f"ledger ${manifest['ledger_total_usd']:.4f} of ${args.allowance_usd:.2f}"
+        )
+        return
+
+    if args.command in {"hosting-deploy", "publish-site", "publish-document"}:
+        from .hosting.bundle import build_bundle, publish_bundle
+        from .hosting.deploy import deploy_stack, load_settings, stack_outputs, upload_api_code
+        from .hosting.site import build_site, publish_site, site_config
+
+        settings = load_settings()
+        session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
+        if args.command == "hosting-deploy":
+            print("Step 1: buckets, log group, and sign-in client", flush=True)
+            outputs = deploy_stack(session, settings)
+            code_key = upload_api_code(session, outputs["DeployBucket"])
+            print(f"Step 2: API function and routes ({code_key})", flush=True)
+            outputs = deploy_stack(session, settings, code_key=code_key)
+            print(json.dumps(outputs, indent=2))
+            return
+        outputs = stack_outputs(session.client("cloudformation"))
+        if args.command == "publish-site":
+            files = build_site(args.build_dir, site_config(settings, outputs))
+            publish_site(session, outputs["SiteBucket"], files, settings["DistributionId"])
+            print(f"Published {len(files)} files to https://{settings['DistributionDomainName']}/")
+            return
+        bundle, files = build_bundle(args.run_dir, args.document_id)
+        result = publish_bundle(session.client("s3"), outputs["ContentBucket"], bundle, files)
+        print(
+            f"{bundle['title']}: version {result['version']}; {result['uploaded']} uploaded, "
+            f"{result['already_present']} already present; {len(bundle['objects'])} objects"
         )
         return
 
