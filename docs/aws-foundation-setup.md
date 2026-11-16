@@ -52,6 +52,7 @@ Without `--apply`, it writes the template for review and makes no AWS calls.
 4. Keep the Cognito email. You use the temporary password at your first sign-in
    to the reader, where you choose your own.
 
-A rerun is safe: it updates the stack only if the template changed, does not
+A rerun is also how later changes to the foundation template or the role
+policies are applied (upload both scripts again first). A rerun is safe: it updates the stack only if the template changed, does not
 create a second login or send another email, and leaves existing budgets alone.
 Outputs are written to `dense-reader-foundation/` in your CloudShell home.

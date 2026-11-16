@@ -61,7 +61,8 @@ def identity_policies(account, ids=None):
     api = f"arn:aws:apigateway:{REGION}::/apis/{ids.get('HttpApiId', 'UNBOUND')}"
     pool = f"arn:aws:cognito-idp:{REGION}:{account}:userpool/{ids.get('UserPoolId', 'UNBOUND')}"
     function = f"arn:aws:lambda:{REGION}:{account}:function:dense-reader-dev-api"
-    table = f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-progress"
+    # Reading state: the owner's position and notes for each document.
+    table = f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state"
     log = f"arn:aws:logs:{REGION}:{account}:log-group:/aws/lambda/dense-reader-dev-api"
     alarm = f"arn:aws:cloudwatch:{REGION}:{account}:alarm:dense-reader-dev-*"
     bucket_arns = [f"arn:aws:s3:::{name}" for name in buckets.values()]
@@ -98,6 +99,8 @@ def identity_policies(account, ids=None):
         statement("ReadProjectLogEvents", ["logs:DescribeLogStreams", "logs:FilterLogEvents"], log + ":*"),
         statement("ReadProjectLogStreams", "logs:GetLogEvents", log + ":log-stream:*"),
         statement("ReadProjectAlarms", "cloudwatch:DescribeAlarms", alarm),
+        # Read-only, so local tools can export the owner's notes (for example, app feedback).
+        statement("ExportReadingState", ["dynamodb:GetItem", "dynamodb:Query"], table),
     )
     deployment = policy(
         statement("CreateOnlyNamedProjectBuckets", "s3:CreateBucket", bucket_arns,
@@ -155,10 +158,14 @@ def identity_policies(account, ids=None):
         statement("ReadRuntimeRole", "iam:GetRole", role(RUNTIME)),
         statement("PassOnlyApiRuntimeRole", "iam:PassRole", role(RUNTIME),
                   {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}}),
-        statement("ManageProgressTable", [
+        # Actions CloudFormation's AWS::DynamoDB::Table handler uses for a plain on-demand
+        # table (no streams, replicas, imports, or customer-managed keys).
+        statement("ManageStateTable", [
             "dynamodb:CreateTable", "dynamodb:DescribeTable", "dynamodb:UpdateTable",
             "dynamodb:DescribeContinuousBackups", "dynamodb:UpdateContinuousBackups", "dynamodb:DescribeTimeToLive",
             "dynamodb:UpdateTimeToLive", "dynamodb:ListTagsOfResource", "dynamodb:TagResource", "dynamodb:UntagResource",
+            "dynamodb:DescribeContributorInsights", "dynamodb:DescribeKinesisStreamingDestination",
+            "dynamodb:GetResourcePolicy",
         ], table),
         statement("ManageApiLogGroup", ["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
             "logs:ListTagsLogGroup", "logs:TagLogGroup", "logs:UntagLogGroup"], log + ":*"),
@@ -169,7 +176,8 @@ def identity_policies(account, ids=None):
     )
     runtime = policy(
         statement("ReadPublishedLibrary", "s3:GetObject", [content + "/library/*", content + "/documents/*"]),
-        statement("SaveReadingPosition", ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], table),
+        statement("SaveReadingStateAndNotes", ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
+                                               "dynamodb:DeleteItem", "dynamodb:Query"], table),
         statement("WriteOnlyApiLogs", ["logs:CreateLogStream", "logs:PutLogEvents"], log + ":log-stream:*"),
     )
     conditional_statements = {
@@ -268,6 +276,10 @@ def simulation_cases(account, ids=None):
         (RUNTIME, "s3:GetObject", content, {}, True),
         (RUNTIME, "s3:PutObject", content, {}, False),
         (RUNTIME, "polly:SynthesizeSpeech", "*", region, False),
+        (RUNTIME, "dynamodb:Query", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, True),
+        (RUNTIME, "dynamodb:Scan", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, False),
+        (BUILDER, "dynamodb:Query", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, True),
+        (BUILDER, "dynamodb:PutItem", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, False),
         (RUNTIME, "sts:AssumeRole", role(BUILDER), {}, False),
     ]
 

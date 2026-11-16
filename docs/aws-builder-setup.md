@@ -50,7 +50,7 @@ The builder can request creation/update of `dense-reader-dev` through the fixed
 deployment role, publish code and document objects to exact project bucket names,
 call Polly in `us-west-2` within separately authorized spending allowances, and
 read the project's logs. The deployment role can create the three specifically
-named buckets, the one named API Lambda, and the one named progress table, and
+named buckets, the one named API Lambda, and the one named state table, and
 manage their configuration. The API runtime role can read published content,
 save position, and write its own logs.
 
@@ -155,7 +155,16 @@ only roles owned by this script and never changes their trust or other policies.
     (`cloudformation:DescribeType`, read-only, `us-west-2`), which list the
     exact permissions each resource handler needs.
 
-  Apply an update like this in CloudShell after uploading the new script
+- **2026-11-15, notes and resume.** The table is renamed to
+  `dense-reader-dev-state` and holds the owner's position and notes. The API role
+  may also query it and delete items (notes); the builder may read it (`GetItem`,
+  `Query`) to export notes; the deployment role gains the three read-only table
+  checks CloudFormation's DynamoDB handler makes (contributor insights, Kinesis
+  streaming destination, resource policy). The foundation's API now accepts
+  `POST`, `PATCH`, and `DELETE` from the reader. Both changes are applied by
+  rerunning `provision_aws_foundation.py`, which also rebinds the roles.
+
+  Apply a roles-only update like this in CloudShell after uploading the new script
   (remove the old copy first; CloudShell will not overwrite a file):
 
   ```bash

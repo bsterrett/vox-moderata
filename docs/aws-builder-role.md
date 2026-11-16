@@ -98,7 +98,8 @@ explicitly. Browser users never receive either role's credentials.
 Use account-qualified project names such as `dense-reader-dev-ACCOUNT_ID-site`,
 `dense-reader-dev-ACCOUNT_ID-content`, and `dense-reader-dev-ACCOUNT_ID-deploy`.
 Pin the API function to `dense-reader-dev-api` and the state table to
-`dense-reader-dev-progress`. Regional resources belong in `us-west-2`; CloudFront
+`dense-reader-dev-state` (reading position and notes; renamed from the planned
+`dense-reader-dev-progress` on 2026-11-15). Regional resources belong in `us-west-2`; CloudFront
 and IAM are global, so a blanket regional deny would be inappropriate.
 
 | Service | Infrastructure it may manage | Boundary |
@@ -146,7 +147,7 @@ The API needs S3 `GetObject` for the library catalog, published manifests, and
 bundle assets so it can return authorized data and sign GET URLs. It does not
 need content writes, deletion, or bucket listing if catalog/manifest resolution
 is explicit. It needs DynamoDB get and conditional put/update operations for the
-progress table, plus log-stream creation and log-event writes in its own
+state table, plus Query and DeleteItem for notes, and log-stream creation and log-event writes in its own
 precreated log group. Add Query only if the chosen access pattern actually needs
 it. Cognito JWT authorization does not require user-pool administration by the API.
 
@@ -195,6 +196,6 @@ instructions work together; they do not create an absolute AWS bill cap.
 
 Release manifests record the source commit, Lambda version, static asset version,
 and published bundle revisions. Rollback restores code and catalog pointers
-without deleting the library or progress table. Application artifact versions
+without deleting the library or state table. Application artifact versions
 must remain readable across the rollback window. Teardown and permanent data
 purge are separate operations from a normal release.

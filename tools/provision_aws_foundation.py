@@ -90,7 +90,7 @@ def template():
                     "Description": "Dense reader private API; routes are added by the dense-reader-dev stack",
                     "CorsConfiguration": {
                         "AllowOrigins": [{"Fn::Sub": "https://${Distribution.DomainName}"}],
-                        "AllowMethods": ["GET", "PUT"],
+                        "AllowMethods": ["GET", "PUT", "POST", "PATCH", "DELETE"],
                         "AllowHeaders": ["authorization", "content-type"],
                         "MaxAge": 600,
                     },
