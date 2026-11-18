@@ -35,6 +35,12 @@ class FakeCognito:
         return {"Users": [user for user in self.users if user["email"] == email]}
 
     def admin_create_user(self, **request):
+        from botocore.exceptions import ClientError
+
+        # Like the real pool, which signs in by email: every call names the user by email.
+        if "@" not in request["Username"]:
+            raise ClientError({"Error": {"Code": "InvalidParameterException",
+                                         "Message": "Username should be an email."}}, "AdminCreateUser")
         self.calls.append(request)
         if request["MessageAction"] == "RESEND":
             return {"User": {}}
@@ -54,7 +60,7 @@ def test_readers_are_created_silently_then_invited(capsys) -> None:
     assert len(cognito.calls) == 1 and "already exists" in capsys.readouterr().out
 
     add_reader.main(["invite", *arguments], cognito=cognito)
-    assert cognito.calls[-1] == {"UserPoolId": POOL, "Username": "internal-name", "MessageAction": "RESEND",
+    assert cognito.calls[-1] == {"UserPoolId": POOL, "Username": "reader@example.org", "MessageAction": "RESEND",
                                  "DesiredDeliveryMediums": ["EMAIL"]}
     cognito.users[0]["UserStatus"] = "CONFIRMED"
     add_reader.main(["invite", *arguments], cognito=cognito)

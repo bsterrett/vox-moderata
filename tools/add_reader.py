@@ -57,7 +57,8 @@ def invite(cognito, pool_id: str, email: str) -> None:
     if user.get("UserStatus") != "FORCE_CHANGE_PASSWORD":
         print(f"This reader has already chosen a password ({user.get('UserStatus')}); nothing was sent.")
         return
-    cognito.admin_create_user(UserPoolId=pool_id, Username=user["Username"], MessageAction="RESEND",
+    # The pool signs in by email, so Cognito wants the email here, not the internal user name.
+    cognito.admin_create_user(UserPoolId=pool_id, Username=email, MessageAction="RESEND",
                               DesiredDeliveryMediums=["EMAIL"])
     print("Invitation sent: Cognito is emailing a temporary password, valid for seven days.")
 
