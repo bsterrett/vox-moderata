@@ -263,6 +263,11 @@ a dead end when the phone is pocketed: an announcement has to leave time to take
 the phone out and look. The north star, unmeasured for now, is that listening to
 a document yields as much useful understanding as reading it.
 
+(Narrowed on 2026-11-18 by “Let invited readers use the hosted reader, starting
+with one friend”: the owner may invite readers, each with their own library,
+notes, and spending limits. Self-registration, billing, and sharing remain out of
+scope.)
+
 ### 2026-11-14 — Allow labelled AI-generated narration aids
 
 AI systems, including large language models, may help prepare narration: for
@@ -451,6 +456,10 @@ adopted provisionally for this work:
   short-lived S3 links to a published bundle in a private content bucket;
 - a DynamoDB progress table when resume is added.
 
+(Since 2026-11-18 the pool also holds logins for readers the owner invites, and
+the API accepts them too; see “Let invited readers use the hosted reader,
+starting with one friend”.)
+
 The roles cannot create a CloudFront distribution or origin access control, an
 HTTP API, or a Cognito user pool. The owner therefore deploys a small
 administrator-owned foundation stack with those three resources once in
@@ -589,6 +598,10 @@ gains read-only access for export, and the foundation API accepts `POST`,
 `PATCH`, and `DELETE` from the reader. These are applied by rerunning the
 foundation script. Notes are private reading state, like the position.
 
+(Since 2026-11-18 positions and notes are kept per reader, under
+`USER#<sub>#DOC#<id>`, and exported feedback says which reader wrote it; see “Let
+invited readers use the hosted reader, starting with one friend”.)
+
 ### 2026-11-17 — Make speed and pauses continuous settings
 
 The owner asked for fine-grained control of timing, finding dropdowns too coarse.
@@ -682,6 +695,11 @@ cost depends on the owner's Claude plan. This narrows “Host locally prepared
 documents with private cross-device resume”, which deferred import from the
 phone.
 
+(Narrowed on 2026-11-18 by “Let invited readers use the hosted reader, starting
+with one friend”: each reader sees only their own queue, invited readers have
+their own limits, only the owner approves, a source another reader already has
+is shared instead of prepared again, and the overall Polly allowance is USD 10.)
+
 Update 2026-11-18: the first source queued from the phone, arXiv 2410.03768
 (“Hidden in Plain Text”), was captured from arXiv's HTML version and published as
 `arxiv-2410-03768`: 548 of 690 units narrated, about 56 minutes, USD 0.91 of
@@ -719,6 +737,65 @@ Consequences: a paragraph that is genuinely only such a token, like “[1]”, i
 also left unread; it remains visible. Inline leftovers inside a sentence are not
 handled; none have been seen yet.
 
+### 2026-11-18 — Let invited readers use the hosted reader, starting with one friend
+
+A friend of the owner, called R1 in exported notes, offered to try the reader and
+give feedback. The hosted reader therefore serves the owner plus readers the owner
+invites. No reading feature changes. The owner chose:
+
+- **Invitation only.** The owner adds each reader in an administrator session;
+  there is still no self-registration. The API accepts the owner and a configured
+  list of reader accounts, and refuses everyone else.
+- **Separate libraries.** Each reader sees the documents they queued. The owner
+  also sees documents published without the queue. Positions and notes belong to
+  the reader who made them. Libraries are separate to keep each one uncluttered,
+  not to keep reading lists secret; a way to discover what others are reading may
+  come later.
+- **One copy of each source.** When a reader queues a source another reader
+  already has (the same arXiv paper, in any version, or the same address), it joins
+  their library at once, without being prepared or paid for again.
+- **Spending.** A reader other than the owner has a USD 2 per-document limit, a
+  USD 5 total counted from the estimates of their published sources, and at most
+  three sources waiting at once. A source above either limit waits for the owner's
+  approval, which only the owner gives, from the computer. The owner's own limits
+  are unchanged, and the overall Polly allowance rises from USD 5 to USD 10.
+- **Feedback and privacy.** Exported feedback notes say which reader wrote them.
+  Another reader's research notes are exported only when that reader is named. The
+  owner tells each reader that the owner can see the links they queue and their
+  notes, that agents working on the app read feedback notes, and that their
+  documents go to AWS, Polly, and Claude.
+- **Queued addresses stay public.** The API refuses numeric addresses and
+  local-network names. The queue worker refuses to fetch anything on a private,
+  loopback, or link-local network, checking every redirect of its own downloads,
+  including figures, and stops downloads above 100 MB. The browser capture checks
+  each request before it is sent.
+
+Reasons: someone other than the owner using the reader is the quickest source of
+outside feedback. Until now only the owner chose what the computer fetched; a
+second reader makes that a boundary, since a page could otherwise make the
+computer fetch a home-network address and publish the result.
+
+Alternatives considered: one library both readers see; a list of readers in each
+catalog entry (any republish would have dropped it); a per-reader allowance kept
+in the Polly spend ledger (its entries do not record readers, and synthesis checks
+the whole ledger); running the queue on a schedule now (deferred until a first
+source from the friend has been processed by hand).
+
+Consequences: positions and notes move to partitions keyed by reader and
+document (`USER#<sub>#DOC#<id>`); an administrator copies the owner's existing
+items there once and leaves the originals. Queue items record who submitted them;
+older items without that are the owner's. Adding a source already in your own
+library now says so instead of preparing it again. The builder and runtime role
+policies do not change, but the friend's login needs the administrator's
+CloudShell session, as the owner's did. Two risks remain: the browser capture
+cannot check redirect steps, and a site name can resolve differently between the
+check and the fetch. A filtering proxy would close both and is not built. Positions
+and notes find their sentence again only by exact text, so republishing a document
+another reader is in the middle of can lose their place; avoid it during the
+trial. Only the owner's Pixel with Chrome has been tested, and the friend's phone
+is not yet known. This narrows “Build for one English-speaking reader, eyes-free
+first”.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -733,9 +810,12 @@ handled; none have been seen yet.
   end-to-end deployment validation (initial role policies are installed)
 - Per-run deployment/speech allowances and per-document speech ceiling within
   the initial USD 50/month planning target (the queue defaults to USD 2 per
-  document within the USD 5 Polly allowance, 2026-11-17)
+  document within the Polly allowance, 2026-11-17; the allowance is USD 10, and
+  invited readers have USD 2 per document and USD 5 in total, since 2026-11-18)
 - Storage and synchronization mechanisms, including conflict handling
-  (settled provisionally for one reader on 2026-11-15)
+  (settled provisionally on 2026-11-15; kept per reader since 2026-11-18)
+- When to run the processing queue on a schedule (deferred until a first source
+  from an invited reader has been processed by hand)
 - Whether quotations normally use subtle semantic/prosody cues or explicit
   “quote/end quote” cues
 - Detailed narration policies for equations, code, and figure references

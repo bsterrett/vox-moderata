@@ -101,6 +101,8 @@ def template() -> dict:
             "HttpApiId": {"Type": "String", "AllowedPattern": "[a-z0-9]+"},
             "UserPoolId": {"Type": "String", "AllowedPattern": "us-west-2_[A-Za-z0-9]+"},
             "OwnerSub": {"Type": "String", "AllowedPattern": "[0-9a-f-]{36}"},
+            # Invited readers' Cognito user IDs, comma-separated (decision 2026-11-18).
+            "ReaderSubs": {"Type": "String", "Default": "", "AllowedPattern": "([0-9a-f-]{36}(,[0-9a-f-]{36})*)?"},
             "CodeKey": {"Type": "String", "Default": "", "AllowedPattern": "(releases/[A-Za-z0-9._-]+\\.zip)?"},
         },
         "Conditions": {has_code: {"Fn::Not": [{"Fn::Equals": [{"Ref": "CodeKey"}, ""]}]}},
@@ -195,8 +197,7 @@ def template() -> dict:
                     "UserPoolId": {"Ref": "UserPoolId"},
                     "Identifier": SCOPE.split("/")[0],
                     "Name": "Dense reader API",
-                    "Scopes": [{"ScopeName": SCOPE.split("/")[1], "ScopeDescription": "Read and annotate the owner's library"}],
-                },
+                    "Scopes": [{"ScopeName": SCOPE.split("/")[1], "ScopeDescription": "Read and annotate the owner's library"}],                },
             },
             "WebClient": {
                 "Type": "AWS::Cognito::UserPoolClient",
@@ -245,6 +246,8 @@ def template() -> dict:
                         "CONTENT_BUCKET": {"Ref": "ContentBucket"},
                         "STATE_TABLE": {"Ref": "StateTable"},
                         "OWNER_SUB": {"Ref": "OwnerSub"},
+                        "READER_SUBS": {"Ref": "ReaderSubs"},
+                        "READER_QUEUE_LIMIT": "3",
                         "URL_TTL_SECONDS": "3600",
                     }},
                     "Tags": TAGS,

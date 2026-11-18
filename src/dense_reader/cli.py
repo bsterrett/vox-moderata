@@ -237,6 +237,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Create or update the dense-reader-dev stack and API code with the builder role",
     )
     hosting_deploy_parser.add_argument("--profile", default="dense-reader-builder")
+    hosting_deploy_parser.add_argument(
+        "--allow-uncopied-state", action="store_true",
+        help="Deploy even if the owner's positions or notes have not been copied to the per-reader layout",
+    )
 
     site_parser = subparsers.add_parser("publish-site", help="Build and publish the hosted reader's code")
     site_parser.add_argument("--profile", default="dense-reader-builder")
@@ -250,22 +254,30 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--profile", default="dense-reader-builder")
 
     export_parser = subparsers.add_parser(
-        "export-notes", help="Export the owner's notes on a published document as Markdown"
+        "export-notes", help="Export notes on a published document as Markdown, labelled by reader"
     )
     export_parser.add_argument("--document-id", required=True)
     export_parser.add_argument("--kind", choices=["feedback", "research", "all"], default="feedback")
-    export_parser.add_argument("--output", type=Path, help="Defaults to runs/notes/<document>-<kind>.md")
+    export_parser.add_argument("--reader", help="Only this reader's notes, by label (\"owner\", or one from Readers "
+                               "in the hosting settings). Default: feedback from everyone; other kinds, the owner's")
+    export_parser.add_argument("--output", type=Path, help="Defaults to runs/notes/<document>-<kind>[-<reader>].md")
     export_parser.add_argument("--profile", default="dense-reader-builder")
 
     queue_parser = subparsers.add_parser(
         "process-queue", help="Prepare, voice, and publish sources queued from the reader"
     )
     queue_parser.add_argument("--list", action="store_true", help="Show the queue and change nothing")
+    queue_parser.add_argument("--approve", metavar="ITEM_ID",
+                              help="Approve one source waiting for approval (any reader's), then stop")
     queue_parser.add_argument("--once", action="store_true", help="Process at most one source")
     queue_parser.add_argument("--max-document-usd", type=float, default=2.0,
-                              help="Polly cap per document; above it a source waits for approval in the reader")
-    queue_parser.add_argument("--allowance-usd", type=float, default=5.0,
+                              help="The owner's Polly cap per document; above it a source waits for approval")
+    queue_parser.add_argument("--allowance-usd", type=float, default=10.0,
                               help="Owner-authorized Polly total across the ledger")
+    queue_parser.add_argument("--reader-max-document-usd", type=float, default=2.0,
+                              help="An invited reader's Polly limit per document")
+    queue_parser.add_argument("--reader-allowance-usd", type=float, default=5.0,
+                              help="An invited reader's Polly total, counted from their published sources")
     queue_parser.add_argument("--claude-model", default="sonnet", help="Model that writes narration policies")
     queue_parser.add_argument("--runs-dir", type=Path, default=Path("runs/queue"))
     queue_parser.add_argument("--ledger", type=Path, default=Path("runs/polly-spend-ledger.jsonl"))
@@ -498,16 +510,26 @@ def main() -> None:
         return
 
     if args.command == "process-queue":
+        from .hosting.api import submitter
+        from .hosting.deploy import load_settings, reader_labels
         from .hosting.notes_export import state_table
-        from .processing_queue import Pipeline, QueueSettings, process_queue, queue_items
+        from .processing_queue import Pipeline, QueueSettings, approve_item, process_queue, queue_items
 
+        hosting = load_settings()
+        labels = reader_labels(hosting)
         session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
         table = state_table(session)
         if args.list:
             items = queue_items(table)
             for item in items:
-                print(f"{item['status']:<15} {item['submitted_at'][:16]}  {item['url']}  {item.get('message', '')}")
+                reader = labels.get(submitter(item, hosting["OwnerSub"]), "unknown reader")
+                print(f"{item['status']:<15} {item['submitted_at'][:16]}  {reader:<8} {item['id']}  {item['url']}  "
+                      f"{item.get('message', '')}")
             print(f"{len(items)} sources in the queue")
+            return
+        if args.approve:
+            item = approve_item(table, args.approve)
+            print(f"Approved up to ${float(item.get('approved_usd') or 0):.2f}: {item['url']}")
             return
         settings = QueueSettings(
             runs_dir=args.runs_dir,
@@ -515,6 +537,9 @@ def main() -> None:
             allowance_usd=args.allowance_usd,
             ledger=args.ledger,
             model=args.claude_model,
+            owner_sub=hosting["OwnerSub"],
+            reader_max_document_usd=args.reader_max_document_usd,
+            reader_allowance_usd=args.reader_allowance_usd,
         )
         count = process_queue(table, Pipeline(session, settings), settings, worker=f"computer-{os.getpid()}",
                               once=args.once)
@@ -522,17 +547,21 @@ def main() -> None:
         return
 
     if args.command == "export-notes":
-        from .hosting.deploy import stack_outputs
-        from .hosting.notes_export import fetch_notes, render_markdown, state_table
+        from .hosting.deploy import load_settings, reader_labels, stack_outputs
+        from .hosting.notes_export import fetch_notes, readers_to_export, render_markdown, state_table
 
+        chosen = readers_to_export(reader_labels(load_settings()), args.kind, args.reader)
         session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
         outputs = stack_outputs(session.client("cloudformation"))
         catalog = json.loads(
             session.client("s3").get_object(Bucket=outputs["ContentBucket"], Key="library/catalog.json")["Body"].read()
         )
         titles = {entry["id"]: entry["title"] for entry in catalog["documents"]}
-        notes = fetch_notes(state_table(session), args.document_id)
-        output = args.output or Path("runs/notes") / f"{args.document_id}-{args.kind}.md"
+        table = state_table(session)
+        notes = [{**note, "reader": label} for sub, label in chosen.items()
+                 for note in fetch_notes(table, sub, args.document_id)]
+        suffix = f"-{args.reader}" if args.reader else ""
+        output = args.output or Path("runs/notes") / f"{args.document_id}-{args.kind}{suffix}.md"
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(
             render_markdown(titles.get(args.document_id, args.document_id), args.document_id, args.kind, notes),
@@ -545,12 +574,20 @@ def main() -> None:
 
     if args.command in {"hosting-deploy", "publish-site", "publish-document"}:
         from .hosting.bundle import build_bundle, publish_bundle
-        from .hosting.deploy import deploy_stack, load_settings, stack_outputs, upload_api_code
+        from .hosting.deploy import (
+            check_reading_state_copied,
+            deploy_stack,
+            load_settings,
+            stack_outputs,
+            upload_api_code,
+        )
         from .hosting.site import build_site, publish_site, site_config
 
         settings = load_settings()
         session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
         if args.command == "hosting-deploy":
+            if not args.allow_uncopied_state:
+                check_reading_state_copied(session, settings)
             print("Step 1: buckets, log group, and sign-in client", flush=True)
             outputs = deploy_stack(session, settings)
             code_key = upload_api_code(session, outputs["DeployBucket"])

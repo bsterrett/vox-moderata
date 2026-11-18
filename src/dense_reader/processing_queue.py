@@ -1,21 +1,26 @@
-"""Process sources the owner queued from the reader, on the owner's computer.
+"""Process sources queued from the reader, on the owner's computer.
 
 The reader adds links to the queue through the API (`hosting/api.py`); this module
-is the other half. ``dense-reader process-queue`` claims the oldest waiting source,
-then:
+is the other half. ``dense-reader process-queue`` claims the oldest waiting source
+from any reader. If another queued source already became a published document
+with the same source, it shares that document at no cost. Otherwise it:
 
 1. captures it: an arXiv paper's HTML version when arXiv has one, else its PDF; a
-   PDF link as a PDF; anything else as a web page;
+   PDF link as a PDF; anything else as a web page. Every fetch is limited to
+   public addresses (`network_guard.py`), since the link may come from a reader
+   other than the owner;
 2. has Claude write the narration policy (`policy_writer.py`);
 3. prepares narration, asking once more for any readings Claude missed;
 4. estimates the Polly cost, and stops for the owner's approval above the
-   per-document cap, or fails if the Polly allowance would be exceeded;
+   per-document cap (and, for an invited reader, above their own allowance), or
+   fails if the overall Polly allowance would be exceeded;
 5. synthesizes speech, builds section tracks, and publishes the document.
 
 Each step is reported on the queue item, so the reader can show progress. A
 failure is recorded with a short message; the working folder stays under
-``runs/queue/<item id>/`` for diagnosis. Decision: “Queue sources from the reader
-and process them on the owner's computer”.
+``runs/queue/<item id>/`` for diagnosis. Decisions: “Queue sources from the reader
+and process them on the owner's computer” and “Let invited readers use the hosted
+reader, starting with one friend”.
 """
 
 from __future__ import annotations
@@ -31,7 +36,9 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .hosting.api import arxiv_id, shared_item, source_key, submitter
 from .models import SpikeDocument
+from .network_guard import guard, guarded_opener, public_only
 from .player import write_player
 from .polly_document import ledger_total_usd, plan_cost_usd, plan_polly_document, synthesize_polly_document
 from .prepare_document import DocumentPolicy, SkipRange, fetch_figures, prepare_document
@@ -41,8 +48,6 @@ from .section_tracks import build_section_tracks
 QUEUE_KEY = "QUEUE"
 STALE_AFTER = timedelta(hours=2)
 USER_AGENT = "dense-reader/0.1 (personal reading tool)"
-ARXIV_PATH = re.compile(r"^/(?:abs|pdf|html)/(.+?)(?:v\d+)?(?:\.pdf)?/?$", re.IGNORECASE)
-ARXIV_ID = re.compile(r"\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7}", re.IGNORECASE)
 MESSAGE_CHARACTERS = 300
 
 
@@ -50,11 +55,19 @@ MESSAGE_CHARACTERS = 300
 class QueueSettings:
     runs_dir: Path = Path("runs/queue")
     max_document_usd: float = 2.0
-    allowance_usd: float = 5.0
+    allowance_usd: float = 10.0
     ledger: Path = Path("runs/polly-spend-ledger.jsonl")
     voice: str = "Joanna"
     region: str = "us-west-2"
     model: str = "sonnet"
+    # Invited readers (anyone but the owner): a per-document limit and a total,
+    # counted from the estimates of their published sources (decision 2026-11-18).
+    owner_sub: str = ""
+    reader_max_document_usd: float = 2.0
+    reader_allowance_usd: float = 5.0
+
+    def is_owner(self, item: dict) -> bool:
+        return submitter(item, self.owner_sub) == self.owner_sub
 
 
 @dataclass
@@ -62,6 +75,9 @@ class NeedsApproval(Exception):
     estimate_usd: float
     cap_usd: float
     detail: dict = field(default_factory=dict)
+    # Why: "cap" (above the per-document limit) or "allowance" (past a reader's total).
+    reason: str = "cap"
+    left_usd: float = 0.0
 
 
 class QueueFailure(RuntimeError):
@@ -145,21 +161,26 @@ def record(table, item: dict, **changes) -> dict:
     return updated
 
 
-def arxiv_id(url: str) -> str | None:
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if not (host == "arxiv.org" or host.endswith(".arxiv.org")):
-        return None
-    match = ARXIV_PATH.match(parts.path)
-    if not match or not ARXIV_ID.fullmatch(match.group(1)):
-        return None
-    return match.group(1)
+def approve_item(table, item_id: str) -> dict:
+    """The owner's approval of speech above a limit, given from the computer, for any reader's source."""
+    key = {"pk": QUEUE_KEY, "sk": f"ITEM#{item_id}"}
+    item = table.get_item(Key=key).get("Item")
+    if not item:
+        raise QueueFailure(f"No queued source has the ID {item_id}")
+    if item["status"] != "needs_approval":
+        raise QueueFailure(f"That source is {item['status']}, not waiting for approval")
+    updated = {**item, "status": "queued", "approved_usd": item.get("estimate_usd"), "updated_at": _iso(_now())}
+    updated = {name: value for name, value in updated.items() if value is not None and name != "message"}
+    table.put_item(Item=updated, ConditionExpression="#s = :expected", ExpressionAttributeNames={"#s": "status"},
+                   ExpressionAttributeValues={":expected": "needs_approval"})
+    return updated
 
 
 def _head(url: str) -> tuple[int, str]:
+    guard(url)
     request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with guarded_opener().open(request, timeout=30) as response:
             return response.status, response.headers.get("Content-Type", "")
     except urllib.error.HTTPError as error:
         return error.code, ""
@@ -227,8 +248,12 @@ def prepare_with_policy(document: SpikeDocument, policy: dict, pipeline, progres
     raise AssertionError("unreachable")
 
 
-def process_item(item: dict, pipeline, settings: QueueSettings, progress) -> dict:
-    """Run one claimed source through the pipeline; return the changes for a published item."""
+def process_item(item: dict, pipeline, settings: QueueSettings, progress, *, reader_spent_usd: float = 0.0) -> dict:
+    """Run one claimed source through the pipeline; return the changes for a published item.
+
+    ``reader_spent_usd`` is what the submitting reader's published sources were
+    estimated to cost; it only limits readers other than the owner.
+    """
     root = settings.runs_dir / item["id"]
     progress("Capturing the source")
     capture_kind, capture_url = pipeline.resolve(item)
@@ -252,11 +277,21 @@ def process_item(item: dict, pipeline, settings: QueueSettings, progress) -> dic
                                                    encoding="utf-8")
 
     characters, cost = pipeline.estimate(prepared, prepared_dir)
-    cap = max(settings.max_document_usd, float(item.get("approved_usd") or 0))
-    if cost > cap:
-        raise NeedsApproval(cost, cap, {"characters": characters})
+    owner = settings.is_owner(item)
+    limit = settings.max_document_usd if owner else settings.reader_max_document_usd
+    approved = float(item.get("approved_usd") or 0)
+    if cost > approved:  # the owner's approval covers both limits
+        if cost > limit:
+            raise NeedsApproval(cost, limit, {"characters": characters})
+        left = settings.reader_allowance_usd - reader_spent_usd
+        if not owner and cost > left:
+            raise NeedsApproval(cost, limit, {"characters": characters}, reason="allowance", left_usd=max(left, 0.0))
+    cap = max(limit, approved)
     spent = ledger_total_usd(settings.ledger)
     if spent + cost > settings.allowance_usd:
+        if not owner:
+            raise QueueFailure("The speech budget on the owner's computer is used up for now; "
+                               "ask the owner to raise it, then retry")
         raise QueueFailure(
             f"Speech would cost about ${cost:.2f}, but only ${settings.allowance_usd - spent:.2f} of the "
             f"${settings.allowance_usd:.2f} Polly allowance is left; raise the allowance on the computer, then retry"
@@ -283,6 +318,36 @@ def _short(error: Exception) -> str:
     return text if len(text) <= MESSAGE_CHARACTERS else text[: MESSAGE_CHARACTERS - 1] + "…"
 
 
+def _approval_message(wait: NeedsApproval, item: dict, settings: QueueSettings) -> str:
+    cost = f"Speech would cost about ${wait.estimate_usd:.2f}"
+    if wait.reason == "allowance":
+        return (f"{cost}, but only ${wait.left_usd:.2f} of your ${settings.reader_allowance_usd:.2f} "
+                "speech allowance is left; the owner can approve it")
+    if settings.is_owner(item):
+        return f"{cost}, above the ${wait.cap_usd:.2f} per-document cap; approve to continue"
+    return f"{cost}, above your ${wait.cap_usd:.2f} per-document limit; the owner can approve it"
+
+
+def reader_spent_usd(items: list[dict], reader: str, owner: str) -> float:
+    """Estimated speech cost of a reader's published sources, not counting shared ones."""
+    return sum(float(item.get("estimate_usd") or 0) for item in items
+               if submitter(item, owner) == reader and item["status"] == "published" and not item.get("reused_from"))
+
+
+def shared_document(item: dict, items: list[dict], pipeline) -> dict | None:
+    """The changes that share an existing document with ``item``, if a queued source already became one."""
+    key = source_key(item["url"])
+    candidates = [other for other in items if other["id"] != item["id"] and other["status"] == "published"
+                  and other.get("document_id") and source_key(other["url"]) == key]
+    if not candidates:
+        return None
+    documents = pipeline.published_documents()
+    for other in candidates:
+        if other["document_id"] in documents:
+            return shared_item(other, documents[other["document_id"]]["title"])
+    return None
+
+
 def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once: bool = False, log=print) -> int:
     """Process waiting sources until none are left (or one, with ``once``); return how many."""
     processed = 0
@@ -299,11 +364,16 @@ def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once
             log(f"  {message}")
 
         try:
-            changes = process_item(current, pipeline, settings, progress)
+            items = queue_items(table)
+            changes = shared_document(current, items, pipeline)
+            if changes is None:
+                spent = reader_spent_usd(items, submitter(current, settings.owner_sub), settings.owner_sub)
+                # The link may come from someone other than the owner: fetch only public addresses.
+                with public_only():
+                    changes = process_item(current, pipeline, settings, progress, reader_spent_usd=spent)
         except NeedsApproval as wait:
             changes = {"status": "needs_approval", "estimate_usd": wait.estimate_usd,
-                       "message": f"Speech would cost about ${wait.estimate_usd:.2f}, above the "
-                                  f"${wait.cap_usd:.2f} per-document cap; approve to continue"}
+                       "message": _approval_message(wait, current, settings)}
         except Exception as error:  # noqa: BLE001 - every failure is reported on the item
             changes = {"status": "failed", "message": _short(error)}
         current = record(table, current, **changes)
@@ -348,11 +418,29 @@ class Pipeline:
             ledger_path=self.settings.ledger,
         )
 
-    def publish(self, run_dir: Path, document_id: str) -> dict:
-        from .hosting.bundle import build_bundle, publish_bundle
+    def _bucket(self) -> str:
         from .hosting.deploy import stack_outputs
 
         if self._content_bucket is None:
             self._content_bucket = stack_outputs(self.session.client("cloudformation"))["ContentBucket"]
+        return self._content_bucket
+
+    def published_documents(self) -> dict[str, dict]:
+        """The library catalog's documents by ID."""
+        from botocore.exceptions import ClientError
+
+        from .hosting.bundle import CATALOG_KEY
+
+        try:
+            body = self.session.client("s3").get_object(Bucket=self._bucket(), Key=CATALOG_KEY)["Body"].read()
+        except ClientError as error:
+            if error.response["Error"]["Code"] in {"NoSuchKey", "404"}:
+                return {}
+            raise
+        return {entry["id"]: entry for entry in json.loads(body).get("documents", [])}
+
+    def publish(self, run_dir: Path, document_id: str) -> dict:
+        from .hosting.bundle import build_bundle, publish_bundle
+
         bundle, files = build_bundle(run_dir, document_id)
-        return publish_bundle(self.session.client("s3"), self._content_bucket, bundle, files)
+        return publish_bundle(self.session.client("s3"), self._bucket(), bundle, files)

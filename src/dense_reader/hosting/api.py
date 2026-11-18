@@ -2,29 +2,34 @@
 
 Standalone: only the Python standard library and boto3 (included in the Lambda
 runtime). API Gateway has already validated the Cognito access token and scope;
-this code also requires the token's subject to be the configured owner.
+this code also requires the token's subject to be the owner (`OWNER_SUB`) or one
+of the readers the owner invited (`READER_SUBS`, comma-separated). Decision: “Let
+invited readers use the hosted reader, starting with one friend”.
 
-Routes (all for published documents only):
-- GET /library: published documents from `library/catalog.json`.
+Routes (documents are those the signed-in reader may open; see readable_documents):
+- GET /library: the reader's published documents from `library/catalog.json`.
 - GET /documents/{documentId}: short-lived S3 links for every object listed in
   that document's published bundle manifest, and nothing else.
-- GET, PUT /documents/{documentId}/position: the reading position. A save names
+- GET, PUT /documents/{documentId}/position: the reader's position. A save names
   the revision it replaces; if another device saved since, the save is refused
   with 409 and the newer position, so the reader can choose.
 - GET, POST /documents/{documentId}/notes and PATCH, DELETE
-  /documents/{documentId}/notes/{noteId}: notes anchored to sentences.
-- GET, POST /queue and PATCH, DELETE /queue/{itemId}: sources the owner asked to
+  /documents/{documentId}/notes/{noteId}: the reader's notes, anchored to sentences.
+- GET, POST /queue and PATCH, DELETE /queue/{itemId}: sources the reader asked to
   have prepared. The owner's computer processes them (see
-  `dense_reader.processing_queue`); the reader approves, retries, or removes them.
+  `dense_reader.processing_queue`); readers retry or remove their own, and only
+  the owner approves.
 
-Reading state lives in one DynamoDB table: partition key `pk` = "DOC#<id>", sort
-key `sk` = "POSITION" or "NOTE#<note id>"; queued sources use `pk` = "QUEUE" and
-`sk` = "ITEM#<item id>".
+Reading state lives in one DynamoDB table: partition key `pk` =
+"USER#<sub>#DOC#<id>", sort key `sk` = "POSITION" or "NOTE#<note id>". Queued
+sources share `pk` = "QUEUE", `sk` = "ITEM#<item id>", and record `submitted_by`;
+items from before invited readers have none and are the owner's.
 """
 
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -51,6 +56,14 @@ QUEUE_ACTIONS = {"approve": "needs_approval", "retry": "failed"}
 QUEUE_FIELDS = ("id", "url", "kind", "status", "submitted_at", "updated_at")
 QUEUE_OPTIONAL = ("message", "title", "document_id", "estimate_usd", "approved_usd")
 QUEUE_ROUTES = {"GET /queue", "POST /queue", "PATCH /queue/{itemId}", "DELETE /queue/{itemId}"}
+# Sources waiting at once for a reader other than the owner (override: READER_QUEUE_LIMIT).
+READER_QUEUE_LIMIT = 3
+ARXIV_PATH = re.compile(r"^/(?:abs|pdf|html)/(.+?)(?:v\d+)?(?:\.pdf)?/?$", re.IGNORECASE)
+ARXIV_ID = re.compile(r"\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7}", re.IGNORECASE)
+# Host names that only mean something on a home or office network.
+LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".intranet", ".localdomain", ".home.arpa", ".localhost",
+                  ".corp", ".private")
+NUMERIC_HOST = re.compile(r"(?:0x[0-9a-f]*|\d+)(?:\.(?:0x[0-9a-f]*|\d+))*\.?", re.IGNORECASE)
 
 _s3_client = None
 _state_table = None
@@ -192,13 +205,68 @@ def source_kind(url: str) -> str:
     return "pdf" if parts.path.lower().endswith(".pdf") else "web"
 
 
+def arxiv_id(url: str) -> str | None:
+    """The arXiv paper an address names, without its version; None for other addresses."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not (host == "arxiv.org" or host.endswith(".arxiv.org")):
+        return None
+    match = ARXIV_PATH.match(parts.path)
+    if not match or not ARXIV_ID.fullmatch(match.group(1)):
+        return None
+    return match.group(1)
+
+
+def source_key(url: str) -> str:
+    """What makes two queued addresses the same source: the arXiv paper in any version, else the address."""
+    paper = arxiv_id(url)
+    return f"arxiv:{paper.lower()}" if paper else url
+
+
+def submitter(item: dict, owner: str) -> str:
+    """Who queued a source; items from before invited readers are the owner's."""
+    return item.get("submitted_by") or owner
+
+
+def shared_item(source: dict, title: str) -> dict:
+    """The changes that make a queued source share the document another queued source became."""
+    return {"status": "published", "document_id": source["document_id"], "title": title,
+            "reused_from": source["id"],
+            "message": "Ready: it was already prepared for the library, so there was no new cost"}
+
+
+def state_key(sub: str, document_id: str) -> str:
+    """The partition holding one reader's position and notes for one document."""
+    return f"USER#{sub}#DOC#{document_id}"
+
+
+def readers(owner: str) -> set[str]:
+    invited = {sub.strip() for sub in os.environ.get("READER_SUBS", "").split(",") if sub.strip()}
+    return {owner, *invited} if owner else set()
+
+
+def readable_documents(sub: str, owner: str, items: list[dict], documents: dict) -> set[str]:
+    """Published documents a reader may open: those their own queued sources became.
+
+    The owner may also open documents published without the queue (by hand). A
+    source shared from another reader's document (``reused_from``) did not create
+    that document, so it never hides one from the owner.
+    """
+    published = [item for item in items if item["status"] == "published" and item.get("document_id")]
+    readable = {item["document_id"] for item in published if submitter(item, owner) == sub}
+    if sub == owner:
+        through_queue = {item["document_id"] for item in published if not item.get("reused_from")}
+        readable |= {document_id for document_id in documents if document_id not in through_queue}
+    return readable & set(documents)
+
+
 def _source_url(value) -> str:
     text = _text(value, "url", MAX_URL_CHARACTERS).strip()
     if any(character.isspace() for character in text):
         raise BadRequest("url must not contain spaces")
     try:
         parts = urlsplit(text)
-        host = parts.hostname or ""
+        host = (parts.hostname or "").lower()
         parts.port  # noqa: B018 - raises for an invalid port
     except ValueError as error:
         raise BadRequest("url is not a valid web address") from error
@@ -206,6 +274,13 @@ def _source_url(value) -> str:
         raise BadRequest("url must be an http or https web address")
     if parts.username or parts.password:
         raise BadRequest("url must not contain a user name or password")
+    try:
+        ipaddress.ip_address(host)
+        numeric = True
+    except ValueError:
+        numeric = bool(NUMERIC_HOST.fullmatch(host))
+    if numeric or host.rstrip(".").endswith(LOCAL_SUFFIXES):
+        raise BadRequest("url must name a public website, not a numeric or local-network address")
     return parts._replace(fragment="").geturl()
 
 
@@ -229,29 +304,50 @@ def _queue_items(table) -> list[dict]:
             return items
 
 
-def _queue(route: str, event: dict, table) -> dict:
+def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dict:
+    """Queue routes for one reader. ``catalog`` returns the published documents, read only when needed."""
     if route == "GET /queue":
-        items = sorted(_queue_items(table), key=lambda item: item["id"], reverse=True)
-        return _response(200, {"items": [_queue_view(item) for item in items]})
+        items = sorted((item for item in _queue_items(table) if submitter(item, owner) == sub),
+                       key=lambda item: item["id"], reverse=True)
+        return _response(200, {"items": [_queue_view(item) for item in items], "can_approve": sub == owner})
 
     if route == "POST /queue":
         url = _source_url(_body(event).get("url"))
-        for item in _queue_items(table):
-            if item["url"] == url and item["status"] in QUEUE_ACTIVE:
+        key = source_key(url)
+        items = _queue_items(table)
+        same = [item for item in items if source_key(item["url"]) == key]
+        mine = [item for item in same if submitter(item, owner) == sub]
+        for item in mine:
+            if item["status"] in QUEUE_ACTIVE:
+                return _response(200, {"item": _queue_view(item), "duplicate": True})
+        published = [item for item in same if item["status"] == "published" and item.get("document_id")]
+        documents = catalog() if published else {}
+        ready = [item for item in published if item["document_id"] in documents]
+        for item in ready:
+            if submitter(item, owner) == sub:
                 return _response(200, {"item": _queue_view(item), "duplicate": True})
         now = _now()
         item = {"id": _note_id(), "url": url, "kind": source_kind(url), "status": "queued",
-                "submitted_at": now, "updated_at": now}
+                "submitted_by": sub, "submitted_at": now, "updated_at": now}
+        if ready:
+            # Another reader already has this source: share the published document at no new cost.
+            item.update(shared_item(ready[0], documents[ready[0]["document_id"]]["title"]))
+        else:
+            limit = int(os.environ.get("READER_QUEUE_LIMIT", READER_QUEUE_LIMIT))
+            waiting = sum(1 for other in items if submitter(other, owner) == sub and other["status"] in QUEUE_ACTIVE)
+            if sub != owner and waiting >= limit:
+                return _response(409, {"error": f"You already have {waiting} sources waiting; "
+                                                "add more once one is ready"})
         table.put_item(Item={"pk": QUEUE_KEY, "sk": f"ITEM#{item['id']}", **item},
                        ConditionExpression="attribute_not_exists(pk)")
-        return _response(201, {"item": item})
+        return _response(201, {"item": _queue_view(item)})
 
     item_id = (event.get("pathParameters") or {}).get("itemId", "")
     if not NOTE_ID.fullmatch(item_id):
         return _response(404, {"error": "not found"})
     key = {"pk": QUEUE_KEY, "sk": f"ITEM#{item_id}"}
     item = table.get_item(Key=key).get("Item")
-    if not item:
+    if not item or submitter(item, owner) != sub:
         return _response(404, {"error": "not found"})
     unchanged = {"ConditionExpression": "#s = :expected", "ExpressionAttributeNames": {"#s": "status"},
                  "ExpressionAttributeValues": {":expected": item["status"]}}
@@ -271,6 +367,8 @@ def _queue(route: str, event: dict, table) -> dict:
     action = _body(event).get("action")
     if action not in QUEUE_ACTIONS:
         raise BadRequest("action must be approve or retry")
+    if action == "approve" and sub != owner:
+        return _response(403, {"error": "Only the owner can approve speech above a limit"})
     if item["status"] != QUEUE_ACTIONS[action]:
         return _response(409, {"error": f"Only a source in {QUEUE_ACTIONS[action]} can be given {action}",
                                "item": _queue_view(item)})
@@ -289,32 +387,45 @@ def _queue(route: str, event: dict, table) -> dict:
 
 def handler(event: dict, context=None, *, s3=None, table=None) -> dict:
     claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
-    if not os.environ.get("OWNER_SUB") or claims.get("sub") != os.environ["OWNER_SUB"]:
-        return _response(403, {"error": "forbidden"})
+    owner = os.environ.get("OWNER_SUB", "")
+    sub = claims.get("sub")
+    if not sub or sub not in readers(owner):
+        return _response(403, {"error": "This account has no access to the library"})
+
+    table = table or _table()
+    bucket = os.environ["CONTENT_BUCKET"]
+    published: dict[str, dict] | None = None
+
+    def catalog() -> dict:
+        nonlocal s3, published
+        if published is None:
+            s3 = s3 or _s3()
+            try:
+                entries = _read_json(s3, bucket, CATALOG_KEY).get("documents", [])
+            except s3.exceptions.NoSuchKey:
+                entries = []
+            published = {entry["id"]: entry for entry in entries}
+        return published
 
     route = event.get("routeKey")
     if route in QUEUE_ROUTES:
         try:
-            return _queue(route, event, table or _table())
+            return _queue(route, event, table, sub, owner, catalog)
         except BadRequest as error:
             return _response(400, {"error": str(error)})
 
-    s3 = s3 or _s3()
-    bucket = os.environ["CONTENT_BUCKET"]
-    try:
-        catalog = _read_json(s3, bucket, CATALOG_KEY)
-    except s3.exceptions.NoSuchKey:
-        catalog = {"documents": []}
-    documents = {entry["id"]: entry for entry in catalog.get("documents", [])}
+    documents = catalog()
+    readable = readable_documents(sub, owner, _queue_items(table), documents)
 
     if route == "GET /library":
         return _response(200, {"documents": [
-            {"id": entry["id"], "title": entry["title"], "version": entry["version"]} for entry in documents.values()
+            {"id": entry["id"], "title": entry["title"], "version": entry["version"]}
+            for entry in documents.values() if entry["id"] in readable
         ]})
 
     parameters = event.get("pathParameters") or {}
     document_id = parameters.get("documentId", "")
-    entry = documents.get(document_id) if DOCUMENT_ID.fullmatch(document_id) else None
+    entry = documents.get(document_id) if DOCUMENT_ID.fullmatch(document_id) and document_id in readable else None
     if entry is None or not VERSION.fullmatch(str(entry.get("version", ""))):
         return _response(404, {"error": "not found"})
 
@@ -337,8 +448,7 @@ def handler(event: dict, context=None, *, s3=None, table=None) -> dict:
             "urls": urls,
         })
 
-    table = table or _table()
-    key = f"DOC#{document_id}"
+    key = state_key(sub, document_id)
     try:
         if route == "GET /documents/{documentId}/position":
             item = table.get_item(Key={"pk": key, "sk": "POSITION"}).get("Item")

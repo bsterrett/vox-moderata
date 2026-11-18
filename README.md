@@ -10,7 +10,8 @@ The local folder is labelled `TTS` and the GitHub repository is named
 ## Status
 
 Product discovery with a working, disposable spike, built for one
-English-speaking reader who listens eyes-free first. The local pipeline captures
+English-speaking reader who listens eyes-free first, and since 2026-11-18 for a
+few readers that reader invites. The local pipeline captures
 public webpages and PDFs, preserves source structure and links, OCRs article
 screenshots, emits exact sentence spans, prepares narration, and generates
 sentence-level audio. A private hosted reader on AWS plays published documents
@@ -42,8 +43,11 @@ between sentences, and the pause after tables are continuous sliders
 (2026-11-17).
 The reader's library page takes links to new sources (arXiv, web pages, PDF
 links); `process-queue` on the owner's computer prepares, voices, and publishes
-them (2026-11-17). Not built yet: compressed audio, and running the queue
-automatically. Polly spending so far is USD 1.56 of a USD 5
+them (2026-11-17). Invited readers (one friend so far) get their own library,
+positions, notes, and spending limits; the code is ready, and the administrator
+steps in [docs/invite-a-reader.md](docs/invite-a-reader.md) put it live
+(2026-11-18). Not built yet: compressed audio, and running the queue
+automatically. Polly spending so far is USD 1.56 of a USD 10
 allowance; the USD 50/month hosting target is a planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
@@ -166,20 +170,30 @@ uv run dense-reader publish-site
 uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document-id hidden-messages
 ```
 
-`process-queue` handles sources queued from the reader's library page: it
-captures each one, has Claude (through the `claude` command, with no tools) write
-its narration policy, prepares narration, and publishes it after Polly synthesis.
-A source whose estimate is above `--max-document-usd` (default 2) waits for
-approval in the reader; `--allowance-usd` (default 5) caps the ledger total.
-`--list` shows the queue and `--once` processes a single source.
+`process-queue` handles sources queued from the reader's library page, by the
+owner or an invited reader: it captures each one (from public addresses only),
+has Claude (through the `claude` command, with no tools) write its narration
+policy, prepares narration, and publishes it after Polly synthesis. A source
+another reader already has is shared instead. A source whose estimate is above
+`--max-document-usd` (default 2) waits for approval in the reader; an invited
+reader's source waits above `--reader-max-document-usd` (default 2) or past
+`--reader-allowance-usd` (default 5 in total), and only the owner approves it,
+with `--approve <item id>`. `--allowance-usd` (default 10) caps the ledger total.
+`--list` shows the queue with each item's reader and ID, and `--once` processes a
+single source.
 
 ```powershell
 uv run dense-reader process-queue --list
 uv run dense-reader process-queue
 ```
 
-`export-notes --document-id hidden-messages` writes the owner's feedback notes
-(or `--kind research` or `all`) as Markdown into the ignored `runs/notes/`.
+`export-notes --document-id hidden-messages` writes feedback notes from every
+reader, labelled by reader, as Markdown into the ignored `runs/notes/`.
+`--kind research` or `all` exports the owner's notes only, unless `--reader R1`
+(a label from `Readers` in `.aws/dense-reader-hosting.json`) names someone else.
+
+Invited readers are added in an administrator session; see
+[docs/invite-a-reader.md](docs/invite-a-reader.md).
 
 `hosting-deploy` creates or updates the `dense-reader-dev` stack in two steps
 (storage and sign-in client, then the API function and routes) through change

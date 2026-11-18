@@ -6,9 +6,12 @@ Build a mobile-first web reading companion for dense documents. It should combin
 speech with user-controlled pacing, structure-aware navigation, and immediate
 access to the text, figures, and links that support understanding.
 
-The audience is a single English-speaking reader, the project owner, listening
-eyes-free first. Do not build for other users until the decision log says so; see
-`docs/product-brief.md` for the scope and non-goals.
+The audience is the project owner, an English-speaking reader listening eyes-free
+first, plus readers the owner invites to try the hosted reader (one friend so far).
+Invited readers get the owner's features with their own library, notes, and
+spending limits. Do not build further for other users (sign-up, sharing, billing)
+until the decision log says so; see `docs/product-brief.md` for the scope and
+non-goals.
 
 ## Current phase
 
@@ -33,7 +36,9 @@ decision is recorded in `docs/decisions.md`.
   resume are required in the first hosted slice, which plays documents prepared
   locally; the mechanisms remain undecided. See `docs/first-hosted-version.md`
   for the proposed architecture.
-- Treat imported documents, reading history, and notes as private user data.
+- Treat imported documents, reading history, and notes as private user data,
+  belonging to the reader who created them. Keep invited readers' email addresses
+  out of the repository.
 
 ## Engineering expectations
 

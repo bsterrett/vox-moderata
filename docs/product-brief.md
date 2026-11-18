@@ -20,17 +20,22 @@ and resume in context.
 
 ## Audience and scope
 
-For now the only audience is the project owner: one English-speaking reader on
-their own Android phone and computer. The app may be shared later if it becomes
-polished enough, but nothing is built for other users yet.
+The primary audience is the project owner: one English-speaking reader on their
+own Android phone and computer. Since 2026-11-18 the owner can also invite readers
+to try the hosted reader and give feedback, starting with one friend. Invited
+readers get the same features, with their own library, positions, notes, and
+spending limits; nothing else is built for them yet.
 
 - **Eyes-free first.** The main situation is listening with the phone locked or in
   a pocket. The screen is for optional inspection: the reader should be able to
   take the phone out to look at a table, figure, or equation, then carry on.
 - **English only** for the foreseeable future.
-- **Not goals for now:** accounts for other people, sharing or redistributing
-  documents or audio, languages other than English, and work whose only purpose
-  is serving other users, such as billing, multi-tenant hosting, or onboarding.
+- **Not goals for now:** self-registration, sharing or redistributing documents
+  or audio beyond each reader's own library, languages other than English, and
+  work whose only purpose is serving other users, such as billing or onboarding.
+  A reader who queues a source another reader already has gets the same prepared
+  document, since each asked for it themselves. A way to discover what others are
+  reading may come later.
 
 ### North star
 
@@ -196,12 +201,14 @@ audible quotation style remains open.
   precision with which playback position can be synchronized to text.
 - Source access and storage may have copyright or publisher-terms implications;
   the product should import material the reader is authorized to access rather
-  than act as a redistribution service. With a single reader this mainly governs
-  what is cached; sharing the app later would need a deliberate answer.
+  than act as a redistribution service. With the owner and a few invited readers
+  this mainly governs what is cached: each library holds only sources its reader
+  queued. Sharing the app more widely would need a deliberate answer.
 
 ## Current scope choices
 
-- One English-speaking reader, eyes-free first; see Audience and scope.
+- The owner plus a few invited readers, English-speaking, eyes-free first; see
+  Audience and scope.
 - Public webpages and PDF-form papers are the initial inputs; arXiv will be a
   common source. Authenticated pages and scanned PDFs are not initial promises.
 - Labelled AI-generated aids, such as table descriptions, notation renderings, and

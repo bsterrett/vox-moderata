@@ -16,8 +16,10 @@ With `--apply`, it:
      bucket that the application stack creates later;
    - an empty HTTP API that accepts browser calls only from that distribution's
      address;
-   - a Cognito user pool for one owner, with self-registration disabled and
-     deletion protection on.
+   - a Cognito user pool for the owner, with self-registration disabled and
+     deletion protection on. Readers the owner invites are added later with
+     [`add_reader.py`](../tools/add_reader.py); see
+     [invite-a-reader.md](invite-a-reader.md).
 2. Creates your login in that pool. Cognito emails you a temporary password; it
    never passes through the script, the terminal, or the agent.
 3. Creates two monthly AWS Budgets alerts, at USD 10 and USD 50, emailed when

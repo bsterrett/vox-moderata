@@ -109,12 +109,22 @@ should not change without a decision-log entry.
   by a bundle; it can change while the source version stays the same.
 - **Progress revision:** a server-issued version used to reject stale position
   writes from another device. It is separate from the document's versions.
-- **Processing queue:** sources the owner adds from the reader's library page,
+- **Owner:** the project owner: the primary reader, the administrator, and the
+  one who pays. Only the owner approves speech above a limit.
+- **Invited reader:** someone the owner gave a login to the hosted reader (since
+  2026-11-18), identified by their Cognito user ID and, in exports, a short label
+  such as `R1`. "Reader" alone means anyone using the reader, the owner included.
+- **Library (a reader's):** the published documents a reader may open: those
+  their own queue items became, plus, for the owner, documents published by hand.
+- **Processing queue:** sources readers add from the reader's library page,
   waiting for the owner's computer to prepare, voice, and publish them. Each
   **queue item** is *queued*, *processing*, *published*, *failed*, or *needs
-  approval* (its Polly estimate is above the per-document cap).
+  approval* (its Polly estimate is above a per-document cap or an invited
+  reader's allowance). Each reader sees only their own items.
+- **Shared source:** a queue item that was published by pointing at the document
+  another reader's item already became (`reused_from`), at no new cost.
 - **Queue worker:** `dense-reader process-queue`, run on the owner's computer,
-  which claims and processes queue items.
+  which claims and processes queue items, fetching only public addresses.
 - **Document policy (narration policy file):** the per-document rules for which
   sections are announced and skipped and how LaTeX is read aloud. Reviewed by hand
   for the Hidden Messages paper; written by Claude for queued sources.

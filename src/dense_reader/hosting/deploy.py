@@ -2,7 +2,9 @@
 
 Settings come from the ignored `.aws/dense-reader-hosting.json`, which holds the
 foundation stack's outputs (resource IDs, site address, and the owner's user
-ID). Nothing here creates IAM resources or stores credentials.
+ID) and, under `Readers`, the invited readers' user IDs with the short labels
+used in exports, such as {"<sub>": "R1"}. Email addresses are never stored here.
+Nothing here creates IAM resources or stores credentials.
 """
 
 from __future__ import annotations
@@ -28,7 +30,15 @@ def load_settings(path: Path = SETTINGS_PATH) -> dict:
     missing = [key for key in SETTINGS_KEYS if not settings.get(key)]
     if missing:
         raise ValueError(f"{path} lacks {', '.join(missing)}")
+    readers = settings.setdefault("Readers", {})
+    if not isinstance(readers, dict) or settings["OwnerSub"] in readers:
+        raise ValueError(f"{path}: Readers maps invited readers' user IDs to labels and excludes the owner")
     return settings
+
+
+def reader_labels(settings: dict) -> dict[str, str]:
+    """Every reader's user ID with the label exports and the queue listing show; the owner is "owner"."""
+    return {settings["OwnerSub"]: "owner", **{sub: str(label) for sub, label in settings["Readers"].items()}}
 
 
 def api_package() -> tuple[str, bytes]:
@@ -63,6 +73,7 @@ def deploy_stack(session, settings: dict, *, code_key: str = "", log=print) -> d
         change_type = "CREATE"
     parameters = [{"ParameterKey": key, "ParameterValue": settings[key]}
                   for key in ("DistributionId", "DistributionDomainName", "HttpApiId", "UserPoolId", "OwnerSub")]
+    parameters.append({"ParameterKey": "ReaderSubs", "ParameterValue": ",".join(sorted(settings.get("Readers", {})))})
     parameters.append({"ParameterKey": "CodeKey", "ParameterValue": code_key})
     name = f"deploy-{int(time.time())}"
     cloudformation.create_change_set(
@@ -105,6 +116,48 @@ def deploy_stack(session, settings: dict, *, code_key: str = "", log=print) -> d
                 log(f"  FAILED {event['LogicalResourceId']}: {event.get('ResourceStatusReason', '')}")
         raise RuntimeError("Stack deployment failed; see the events above") from None
     return stack_outputs(cloudformation)
+
+
+def unmigrated_documents(table, owner_sub: str, document_ids: list[str]) -> list[str]:
+    """Documents with the owner's position or notes only in the layout from before invited readers.
+
+    Deploying the API that reads `USER#<sub>#DOC#<id>` before an administrator
+    copies them (`tools/migrate_reading_state.py`) would hide them from the owner.
+    """
+    from .api import state_key
+
+    def has_state(pk: str) -> bool:
+        if table.get_item(Key={"pk": pk, "sk": "POSITION"}).get("Item"):
+            return True
+        page = table.query(KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
+                           ExpressionAttributeValues={":pk": pk, ":prefix": "NOTE#"})
+        return bool(page.get("Items"))
+
+    return [document_id for document_id in document_ids
+            if has_state(f"DOC#{document_id}") and not has_state(state_key(owner_sub, document_id))]
+
+
+def check_reading_state_copied(session, settings: dict) -> None:
+    """Refuse to deploy while the owner's reading state still needs the administrator's copy."""
+    from botocore.exceptions import ClientError
+
+    from .bundle import CATALOG_KEY
+    from .notes_export import state_table
+
+    outputs = stack_outputs(session.client("cloudformation", region_name=REGION))
+    try:
+        body = session.client("s3").get_object(Bucket=outputs["ContentBucket"], Key=CATALOG_KEY)["Body"].read()
+    except ClientError as error:
+        if error.response["Error"]["Code"] in {"NoSuchKey", "404"}:
+            return
+        raise
+    document_ids = [entry["id"] for entry in json.loads(body).get("documents", [])]
+    waiting = unmigrated_documents(state_table(session), settings["OwnerSub"], document_ids)
+    if waiting:
+        raise RuntimeError(
+            f"The owner's positions or notes for {', '.join(waiting)} have not been copied to the per-reader "
+            "layout; run tools/migrate_reading_state.py in CloudShell first (docs/invite-a-reader.md)"
+        )
 
 
 def upload_api_code(session, deploy_bucket: str) -> str:

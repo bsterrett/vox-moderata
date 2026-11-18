@@ -8,14 +8,16 @@ documents. These scope choices were confirmed on 2026-11-14.
 
 The owner adopted the AWS components below provisionally on 2026-11-15 and
 authorized their deployment and a USD 5 Polly allowance (decision log: “Start
-the hosted version with the phone test”). USD 50/month remains an initial
-planning and alert target; cost varies with usage.
+the hosted version with the phone test”), since raised to USD 10. USD 50/month
+remains an initial planning and alert target; cost varies with usage.
 
 Status (2026-11-15): the reader is deployed and the Hidden Messages paper is
 published; the owner's first phone listen went well. Notes and cross-device
 resume are deployed, in a DynamoDB table named `dense-reader-dev-state` (decision
 “Keep reading position and notes in DynamoDB”). Since 2026-11-17 the reader has
-a library page and a processing queue (see “Processing queue” below). The first milestone deviates from this design in three recorded ways: it
+a library page and a processing queue (see “Processing queue” below). Since
+2026-11-18 it also serves readers the owner invites (see “Invited readers”
+below). The first milestone deviates from this design in three recorded ways: it
 reuses the spike player's plain JavaScript with a hand-written PKCE sign-in
 instead of TypeScript and a maintained OpenID Connect client; it keeps the
 refresh token in browser storage; and the administrator created the resources
@@ -53,10 +55,10 @@ infrastructure. (These choices were recorded as provisionally accepted on
 | Component | Proposed service | Responsibility |
 | --- | --- | --- |
 | Web delivery | CloudFront and private S3 site bucket | Public application code over HTTPS |
-| Owner sign-in | Cognito user pool and hosted sign-in | One owner account; self-registration disabled |
+| Sign-in | Cognito user pool and hosted sign-in | The owner and invited readers; self-registration disabled |
 | Private library | Separate private S3 content bucket | Published document bundles and library catalog |
 | Application API | API Gateway HTTP API and one Python Lambda | Authorized library/manifest reads, media URLs, and progress |
-| Reading position | One DynamoDB on-demand table | Revision-aware progress for the single reader |
+| Reading position | One DynamoDB on-demand table | Revision-aware progress and notes for each reader |
 | Deployment artifacts | Separate private S3 deployment bucket | Versioned code packages and infrastructure templates |
 | Diagnostics | CloudWatch logs and alarms | Redacted errors, short retention, API health |
 
@@ -101,6 +103,39 @@ the owner's computer”).
 - **Permissions:** the builder role may put items only in the `QUEUE` partition;
   the runtime role already reads and writes the table.
 
+## Invited readers
+
+Added on 2026-11-18 (decision “Let invited readers use the hosted reader,
+starting with one friend”). [invite-a-reader.md](invite-a-reader.md) gives the
+administrator steps.
+
+- **Who gets in:** the API accepts the owner (`OWNER_SUB`) and the invited
+  readers' Cognito user IDs (`READER_SUBS`, from `Readers` in the ignored
+  `.aws/dense-reader-hosting.json`, which maps each ID to a short label such as
+  `R1`). Anyone else who signs in is told the account has no access.
+- **Libraries:** a reader may open a document if one of their own queue items
+  was published as it. The owner may also open documents published by hand. The
+  catalog itself is unchanged.
+- **Reading state:** positions and notes are kept under `pk =
+  "USER#<sub>#DOC#<id>"`.
+- **Queue:** items record `submitted_by`; older items without it are the owner's.
+  Each reader lists, retries, and removes only their own. Only the owner
+  approves: the owner's own items in the reader, anyone's with `process-queue
+  --approve <item id>`. A source whose arXiv paper (any version) or address
+  matches a published document is shared at once, by the API or the worker,
+  without being prepared again; the item records `reused_from`.
+- **Limits for invited readers:** at most three sources waiting, USD 2 per
+  document, and USD 5 in total, counted from the estimates of their published
+  sources; above either, a source waits for the owner. The owner's limits and the
+  overall Polly allowance (USD 10) are unchanged by this.
+- **Public addresses only:** the API refuses numeric and local-network
+  addresses. The worker fetches inside `network_guard.public_only()`: each
+  download and each redirect step must resolve only to public addresses, and
+  downloads stop at 100 MB. The browser capture checks each request but not its
+  redirect steps, and a name can resolve differently between check and fetch.
+- **Exports:** `export-notes` exports feedback from every reader, labelled, and
+  research notes only from the owner unless `--reader` names someone.
+
 ## Private access
 
 CloudFront origin access control lets CloudFront retrieve the site assets without
@@ -114,9 +149,10 @@ maintained OIDC client. Keep the access token in memory and the refresh token in
 browser storage, protected by a strict content security policy, so the reader
 stays signed in for 90 days (decision 2026-11-15; the first milestone uses a
 small hand-written PKCE flow). API Gateway validates issuer, audience, expiry,
-and an access-token scope. API code additionally checks the configured owner's
-immutable Cognito `sub`, not just membership in the pool. Disable public sign-up;
-the owner account is established during setup.
+and an access-token scope. API code additionally checks the immutable Cognito
+`sub` against the configured owner and invited readers, not just membership in
+the pool. Disable public sign-up; the owner account is established during setup,
+and invited readers' accounts by the administrator.
 
 Sources: [Cognito PKCE](https://docs.aws.amazon.com/cognito/latest/developerguide/token-endpoint.html)
 and [API Gateway JWT authorization](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html).
@@ -191,7 +227,7 @@ versions and short redacted-log retention. This architecture avoids baseline
 charges for always-on compute, load balancers, and NAT gateways, but storage,
 delivery, requests, authentication, and diagnostics still need an estimate based
 on actual use. The amount of newly synthesized narration is likely the main
-variable for this single-reader workload; that is a planning expectation, not a
+variable for this workload of the owner and a few invited readers; that is a planning expectation, not a
 measured hosting bill. Track new speech characters, retained GB-months, delivered
 GB, and request counts separately. Replaying cached audio adds delivery/request
 usage, not another synthesis charge. Retention creates an accumulating storage

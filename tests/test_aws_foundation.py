@@ -18,7 +18,89 @@ def _load(name: str):
 
 foundation = _load("provision_aws_foundation")
 roles = _load("create_aws_builder_roles")
+add_reader = _load("add_reader")
+migrate = _load("migrate_reading_state")
 ACCOUNT = "123456789012"
+POOL = "us-west-2_AbCdEf123"
+OWNER_SUB = "11111111-2222-3333-4444-555555555555"
+
+
+class FakeCognito:
+    def __init__(self) -> None:
+        self.users: list[dict] = []
+        self.calls: list[dict] = []
+
+    def list_users(self, UserPoolId, Filter):  # noqa: N803 - boto3 names
+        email = Filter.split('"')[1]
+        return {"Users": [user for user in self.users if user["email"] == email]}
+
+    def admin_create_user(self, **request):
+        self.calls.append(request)
+        if request["MessageAction"] == "RESEND":
+            return {"User": {}}
+        user = {"Username": "internal-name", "email": request["Username"], "UserStatus": "FORCE_CHANGE_PASSWORD",
+                "Attributes": [{"Name": "sub", "Value": "99999999-8888-7777-6666-555555555555"}]}
+        self.users.append(user)
+        return {"User": user}
+
+
+def test_readers_are_created_silently_then_invited(capsys) -> None:
+    cognito = FakeCognito()
+    arguments = ["--user-pool-id", POOL, "--email", "reader@example.org"]
+    assert add_reader.main(["create", *arguments], cognito=cognito) == 0
+    assert "READER_SUB 99999999-8888-7777-6666-555555555555" in capsys.readouterr().out
+    assert cognito.calls[0]["MessageAction"] == "SUPPRESS"  # no email until the API knows the reader
+    add_reader.main(["create", *arguments], cognito=cognito)
+    assert len(cognito.calls) == 1 and "already exists" in capsys.readouterr().out
+
+    add_reader.main(["invite", *arguments], cognito=cognito)
+    assert cognito.calls[-1] == {"UserPoolId": POOL, "Username": "internal-name", "MessageAction": "RESEND",
+                                 "DesiredDeliveryMediums": ["EMAIL"]}
+    cognito.users[0]["UserStatus"] = "CONFIRMED"
+    add_reader.main(["invite", *arguments], cognito=cognito)
+    assert len(cognito.calls) == 2 and "nothing was sent" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        add_reader.main(["create", "--user-pool-id", POOL, "--email", 'a"b@example.org'], cognito=cognito)
+
+
+class FakeStateTable:
+    def __init__(self, items) -> None:
+        self.items = {(item["pk"], item["sk"]): item for item in items}
+
+    def scan(self, FilterExpression, ExclusiveStartKey=None):  # noqa: N803 - boto3 names
+        return {"Items": [dict(item) for (pk, _), item in sorted(self.items.items()) if pk.startswith("DOC#")]}
+
+    def put_item(self, Item, ConditionExpression):  # noqa: N803
+        from botocore.exceptions import ClientError
+
+        assert ConditionExpression == "attribute_not_exists(pk)"
+        key = (Item["pk"], Item["sk"])
+        if key in self.items:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        self.items[key] = Item
+
+
+def test_reading_state_is_copied_once_and_the_originals_kept(capsys) -> None:
+    pytest.importorskip("boto3")
+    table = FakeStateTable([
+        {"pk": "DOC#paper", "sk": "POSITION", "revision": 7},
+        {"pk": "DOC#paper", "sk": "NOTE#01", "text": "Old note"},
+        {"pk": "QUEUE", "sk": "ITEM#01", "status": "published"},
+    ])
+    assert migrate.main(["--owner-sub", OWNER_SUB], table=table) == 0
+    assert "Would copy 1 positions and 1 notes" in capsys.readouterr().out and len(table.items) == 3
+
+    # A position the new API already saved is newer and is not overwritten.
+    table.items[(f"USER#{OWNER_SUB}#DOC#paper", "POSITION")] = {"pk": f"USER#{OWNER_SUB}#DOC#paper", "sk": "POSITION",
+                                                                "revision": 8}
+    migrate.main(["--owner-sub", OWNER_SUB, "--apply"], table=table)
+    output = capsys.readouterr().out
+    assert "Copied 0 positions and 1 notes; 1 were already copied" in output and "MIGRATION_COMPLETE" in output
+    assert table.items[(f"USER#{OWNER_SUB}#DOC#paper", "POSITION")]["revision"] == 8
+    assert table.items[(f"USER#{OWNER_SUB}#DOC#paper", "NOTE#01")]["text"] == "Old note"
+    assert ("DOC#paper", "POSITION") in table.items and ("DOC#paper", "NOTE#01") in table.items
+    with pytest.raises(SystemExit):
+        migrate.main(["--owner-sub", "not-a-sub"], table=table)
 
 
 def test_foundation_creates_only_generated_id_resources() -> None:

@@ -9,7 +9,9 @@ from dense_reader import policy_writer
 from dense_reader.hosting import api, stack
 from dense_reader.models import Block, NarrationUnit, SourceRef, SpikeDocument
 from dense_reader.processing_queue import (
+    QueueFailure,
     QueueSettings,
+    approve_item,
     arxiv_id,
     claim_next,
     document_id_for,
@@ -20,21 +22,39 @@ from dense_reader.processing_queue import (
 from fakes import FakeTable
 
 OWNER = "owner-sub"
+FRIEND = "friend-sub"
 
 
 @pytest.fixture()
 def owner(monkeypatch):
     monkeypatch.setenv("OWNER_SUB", OWNER)
+    monkeypatch.setenv("READER_SUBS", FRIEND)
     monkeypatch.setenv("CONTENT_BUCKET", "unused")
 
 
-def call(table, route, *, body=None, item_id=None, sub=OWNER):
+class Catalog:
+    """Just enough S3 for the API to read the library catalog."""
+
+    exceptions = type("Exceptions", (), {"NoSuchKey": KeyError})
+
+    def __init__(self, *documents) -> None:
+        self.documents = [{"id": document_id, "title": title, "version": "abcdef0123456789"}
+                          for document_id, title in documents]
+
+    def get_object(self, Bucket, Key):  # noqa: N803 - boto3 names
+        import io
+
+        assert Key == "library/catalog.json"
+        return {"Body": io.BytesIO(json.dumps({"documents": self.documents}).encode())}
+
+
+def call(table, route, *, body=None, item_id=None, sub=OWNER, s3=None):
     event = {"routeKey": route, "requestContext": {"authorizer": {"jwt": {"claims": {"sub": sub}}}}}
     if item_id is not None:
         event["pathParameters"] = {"itemId": item_id}
     if body is not None:
         event["body"] = json.dumps(body)
-    response = api.handler(event, s3=object(), table=table)
+    response = api.handler(event, s3=s3 or object(), table=table)
     return response["statusCode"], json.loads(response["body"]) if "body" in response else None
 
 
@@ -69,10 +89,109 @@ def test_reader_adds_lists_and_removes_sources(owner) -> None:
 @pytest.mark.parametrize("url", [
     "ftp://example.org/file.pdf", "javascript:alert(1)", "https://localhost/x", "https://user:secret@example.org/",
     "https://example.org/a b", "https://example.org:99999/", "", "x" * 2001, None,
+    # Numeric and local-network addresses would reach the owner's home network.
+    "http://192.168.1.1/", "http://127.0.0.1:8080/", "http://169.254.169.254/latest", "http://[::ffff:127.0.0.1]/",
+    "http://127.1/", "http://0x7f.1/", "http://router.lan/", "http://nas.local/x", "http://printer.home.arpa/",
 ])
 def test_queue_refuses_addresses_it_cannot_capture(owner, url) -> None:
     status, body = call(FakeTable(), "POST /queue", body={"url": url})
     assert status == 400 and body["error"]
+
+
+def test_readers_have_separate_queues_and_only_the_owner_approves(owner, monkeypatch) -> None:
+    table = FakeTable()
+    assert call(table, "GET /queue", sub="stranger")[0] == 403
+    mine = call(table, "POST /queue", body={"url": "https://example.org/essay"}, sub=FRIEND)[1]["item"]
+    assert "submitted_by" not in mine  # not shown to the page
+    assert table.items[("QUEUE", f"ITEM#{mine['id']}")]["submitted_by"] == FRIEND
+
+    # The owner neither sees nor touches the friend's source, and queues the same link separately.
+    status, body = call(table, "GET /queue")
+    assert body == {"items": [], "can_approve": True}
+    assert call(table, "DELETE /queue/{itemId}", item_id=mine["id"])[0] == 404
+    status, body = call(table, "POST /queue", body={"url": "https://example.org/essay"})
+    assert status == 201 and body["item"]["id"] != mine["id"]
+    status, body = call(table, "GET /queue", sub=FRIEND)
+    assert [item["id"] for item in body["items"]] == [mine["id"]] and body["can_approve"] is False
+
+    # Only the owner approves speech above a limit.
+    table.items[("QUEUE", f"ITEM#{mine['id']}")].update(status="needs_approval", estimate_usd=3.5)
+    assert call(table, "PATCH /queue/{itemId}", item_id=mine["id"], body={"action": "approve"}, sub=FRIEND)[0] == 403
+    assert table.items[("QUEUE", f"ITEM#{mine['id']}")]["status"] == "needs_approval"
+
+    # An invited reader has at most three sources waiting; the owner has no such limit.
+    for number in range(2):
+        assert call(table, "POST /queue", body={"url": f"https://example.org/{number}"}, sub=FRIEND)[0] == 201
+    status, body = call(table, "POST /queue", body={"url": "https://example.org/more"}, sub=FRIEND)
+    assert status == 409 and "3 sources waiting" in body["error"]
+    for number in range(4):
+        assert call(table, "POST /queue", body={"url": f"https://example.org/owner-{number}"})[0] == 201
+    monkeypatch.setenv("READER_QUEUE_LIMIT", "5")
+    assert call(table, "POST /queue", body={"url": "https://example.org/more"}, sub=FRIEND)[0] == 201
+
+
+def test_a_source_another_reader_has_is_shared_at_once(owner) -> None:
+    table = FakeTable()
+    s3 = Catalog(("arxiv-2310-18512", "A Paper"))
+    _queued(table, url="https://arxiv.org/abs/2310.18512v1", status="published", document_id="arxiv-2310-18512",
+            title="A Paper", estimate_usd=Decimal("0.9"))
+
+    # Another version of the same paper joins the friend's library without being prepared again.
+    status, body = call(table, "POST /queue", body={"url": "https://arxiv.org/pdf/2310.18512v2"}, sub=FRIEND, s3=s3)
+    assert status == 201
+    item = body["item"]
+    assert (item["status"], item["document_id"], item["title"]) == ("published", "arxiv-2310-18512", "A Paper")
+    assert "no new cost" in item["message"] and "estimate_usd" not in item
+    library = lambda sub: [entry["id"] for entry in call(table, "GET /library", sub=sub, s3=s3)[1]["documents"]]  # noqa: E731
+    assert library(FRIEND) == library(OWNER) == ["arxiv-2310-18512"]
+
+    # Asking again says it is already there; an unpublished document is not shared.
+    status, body = call(table, "POST /queue", body={"url": "https://arxiv.org/abs/2310.18512"}, sub=FRIEND, s3=s3)
+    assert status == 200 and body["duplicate"] and body["item"]["id"] == item["id"]
+    status, body = call(table, "POST /queue", body={"url": "https://arxiv.org/abs/2310.18512"}, sub=FRIEND,
+                        s3=Catalog())
+    assert status == 201 and body["item"]["status"] == "queued"
+
+
+def test_libraries_and_reading_state_belong_to_each_reader(owner) -> None:
+    table = FakeTable()
+    s3 = Catalog(("by-hand", "Published by hand"), ("friends", "Friend's paper"), ("shared", "Shared"))
+    friends = _queued(table, url="https://example.org/f", status="published", document_id="friends",
+                      submitted_by=FRIEND)
+    _queued(table, url="https://example.org/s", status="published", document_id="shared", submitted_by=FRIEND)
+    _queued(table, url="https://example.org/s", status="published", document_id="shared", reused_from=friends)
+    _queued(table, url="https://example.org/h", status="published", document_id="by-hand", submitted_by=FRIEND,
+            reused_from=friends)
+
+    def library(sub):
+        return [entry["id"] for entry in call(table, "GET /library", sub=sub, s3=s3)[1]["documents"]]
+
+    # A document the friend shared from the owner's hand-published one stays in the owner's library.
+    assert library(OWNER) == ["by-hand", "shared"]
+    assert library(FRIEND) == ["by-hand", "friends", "shared"]
+
+    def state(route, sub, document_id, body=None):
+        event = {"routeKey": route, "requestContext": {"authorizer": {"jwt": {"claims": {"sub": sub}}}},
+                 "pathParameters": {"documentId": document_id}}
+        if body is not None:
+            event["body"] = json.dumps(body)
+        response = api.handler(event, s3=s3, table=table)
+        return response["statusCode"], json.loads(response.get("body") or "null")
+
+    anchor = {"version": "abcdef0123456789", "unit_id": "u1", "unit_index": 1, "block_id": "b1", "sentence": "S."}
+    position = {**anchor, "mode": "manual", "device": "phone", "saved_at": "2030-01-01T00:00:00.000+00:00"}
+    assert state("PUT /documents/{documentId}/position", FRIEND, "shared", {"position": position, "revision": 0})[0] == 200
+    state("POST /documents/{documentId}/notes", FRIEND, "shared", {"kind": "research", "text": "Mine.", "anchor": anchor})
+    # The owner reads the same document with a separate position and notes.
+    assert state("GET /documents/{documentId}/position", OWNER, "shared")[1] == {"position": None, "revision": 0}
+    assert state("GET /documents/{documentId}/notes", OWNER, "shared")[1] == {"notes": []}
+    assert state("GET /documents/{documentId}/position", FRIEND, "shared")[1]["revision"] == 1
+    assert ("USER#friend-sub#DOC#shared", "POSITION") in table.items
+    # Neither can open, read, or annotate a document outside their library.
+    for route in ["GET /documents/{documentId}/position", "GET /documents/{documentId}/notes"]:
+        assert state(route, OWNER, "friends")[0] == 404
+    assert state("POST /documents/{documentId}/notes", OWNER, "friends",
+                 {"kind": "research", "text": "x", "anchor": anchor})[0] == 404
 
 
 def test_approve_retry_and_removal_follow_the_status(owner) -> None:
@@ -198,6 +317,9 @@ class FakePipeline:
         self.published.append((run_dir, document_id))
         return {"version": "abc"}
 
+    def published_documents(self):
+        return {"essay": {"id": "essay", "title": "An Essay", "version": "abcdef0123456789"}}
+
 
 def _queued(table, url="https://example.org/essay", **extra):
     item_id = f"{len(table.items) + 1:032x}"
@@ -254,11 +376,90 @@ def test_worker_reports_failures_and_the_allowance(tmp_path) -> None:
     item = table.items[("QUEUE", f"ITEM#{failing}")]
     assert item["status"] == "failed" and item["message"] == "Capture failed: the site answered 403"
 
-    (tmp_path / "ledger.jsonl").write_text(json.dumps({"estimated_usd": 4.9}) + "\n", encoding="utf-8")
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"estimated_usd": 9.9}) + "\n", encoding="utf-8")
     broke = _queued(table, url="https://example.org/other")
     process_queue(table, FakePipeline(tmp_path), _settings(tmp_path), worker="c", log=lambda _: None)
     item = table.items[("QUEUE", f"ITEM#{broke}")]
     assert item["status"] == "failed" and "Polly allowance" in item["message"]
+
+
+def test_worker_shares_a_document_another_reader_already_has(tmp_path) -> None:
+    table = FakeTable()
+    # Both readers queued the same source before the computer ran; the first one is prepared.
+    first = _queued(table, url="https://example.org/essay", submitted_by=FRIEND)
+    second = _queued(table, url="https://example.org/essay")
+    pipeline = FakePipeline(tmp_path)
+    pipeline.published_documents = lambda: {item_id: {"id": item_id, "title": "An Essay"}
+                                            for _, item_id in pipeline.published}
+    assert process_queue(table, pipeline, _settings(tmp_path, owner_sub=OWNER), worker="c", log=lambda _: None) == 2
+    prepared = table.items[("QUEUE", f"ITEM#{first}")]
+    shared = table.items[("QUEUE", f"ITEM#{second}")]
+    assert len(pipeline.published) == 1
+    assert shared["status"] == "published" and shared["document_id"] == prepared["document_id"]
+    assert shared["reused_from"] == first and "estimate_usd" not in shared and "no new cost" in shared["message"]
+
+
+def test_invited_readers_have_their_own_limits_and_the_owner_approves(tmp_path) -> None:
+    table = FakeTable()
+    settings = _settings(tmp_path, owner_sub=OWNER)
+    expensive = _queued(table, url="https://example.org/long", submitted_by=FRIEND)
+    process_queue(table, FakePipeline(tmp_path, cost=2.5), settings, worker="c", log=lambda _: None)
+    item = table.items[("QUEUE", f"ITEM#{expensive}")]
+    assert item["status"] == "needs_approval"
+    assert item["message"] == "Speech would cost about $2.50, above your $2.00 per-document limit; the owner can approve it"
+
+    # The friend's total counts published sources they prepared, not ones shared with them.
+    _queued(table, url="https://example.org/a", submitted_by=FRIEND, status="published", estimate_usd=Decimal("3.0"))
+    _queued(table, url="https://example.org/b", submitted_by=FRIEND, status="published", estimate_usd=Decimal("1.5"),
+            reused_from="x")
+    _queued(table, url="https://example.org/c", submitted_by=FRIEND, status="needs_approval", estimate_usd=Decimal("9"))
+    within = _queued(table, url="https://example.org/d", submitted_by=FRIEND)
+    process_queue(table, FakePipeline(tmp_path, cost=1.5), settings, worker="c", log=lambda _: None)
+    assert table.items[("QUEUE", f"ITEM#{within}")]["status"] == "published"
+    past = _queued(table, url="https://example.org/e", submitted_by=FRIEND)
+    process_queue(table, FakePipeline(tmp_path, cost=1.5), settings, worker="c", log=lambda _: None)
+    item = table.items[("QUEUE", f"ITEM#{past}")]
+    assert item["status"] == "needs_approval"
+    assert "only $0.50 of your $5.00 speech allowance is left; the owner can approve it" in item["message"]
+
+    # The owner approves from the computer, which covers both limits.
+    approved = approve_item(table, past)
+    assert approved["status"] == "queued" and approved["approved_usd"] == Decimal("1.5") and "message" not in approved
+    with pytest.raises(QueueFailure, match="not waiting for approval"):
+        approve_item(table, past)
+    pipeline = FakePipeline(tmp_path, cost=1.5)
+    process_queue(table, pipeline, settings, worker="c", log=lambda _: None)
+    assert table.items[("QUEUE", f"ITEM#{past}")]["status"] == "published" and pipeline.synthesized_caps == [2.0]
+
+    # The owner's own sources keep the owner's cap and wording.
+    owners = _queued(table, url="https://example.org/owner")
+    process_queue(table, FakePipeline(tmp_path, cost=2.5), settings, worker="c", log=lambda _: None)
+    assert table.items[("QUEUE", f"ITEM#{owners}")]["message"].endswith("per-document cap; approve to continue")
+
+    # When the overall allowance runs out, an invited reader is told to ask the owner.
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"estimated_usd": 9.9}) + "\n", encoding="utf-8")
+    late = _queued(table, url="https://example.org/late", submitted_by="third-reader")
+    process_queue(table, FakePipeline(tmp_path), settings, worker="c", log=lambda _: None)
+    assert "ask the owner to raise it" in table.items[("QUEUE", f"ITEM#{late}")]["message"]
+
+
+def test_worker_fetches_only_public_addresses(tmp_path) -> None:
+    from dense_reader import network_guard
+
+    table = FakeTable()
+    item_id = _queued(table, url="https://example.org/essay", submitted_by=FRIEND)
+    pipeline = FakePipeline(tmp_path)
+    checked = []
+
+    def capture(kind, url, root):
+        checked.append(network_guard.active())
+        raise network_guard.BlockedAddress("router.lan is a local-network name; sources must be on the public web")
+
+    pipeline.capture = capture
+    process_queue(table, pipeline, _settings(tmp_path, owner_sub=OWNER), worker="c", log=lambda _: None)
+    item = table.items[("QUEUE", f"ITEM#{item_id}")]
+    assert checked == [True] and item["status"] == "failed" and "local-network" in item["message"]
+    assert not network_guard.active()
 
 
 def test_missing_readings_are_requested_once_more(tmp_path) -> None:

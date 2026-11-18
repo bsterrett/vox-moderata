@@ -18,6 +18,7 @@ from dense_reader.section_tracks import build_section_tracks
 from fakes import FakeTable
 
 OWNER = "11111111-2222-3333-4444-555555555555"
+FRIEND = "99999999-8888-7777-6666-555555555555"
 ACCOUNT = "123456789012"
 
 
@@ -51,6 +52,7 @@ def _event(route: str, sub: str = OWNER, document_id: str | None = None) -> dict
 def library(monkeypatch):
     monkeypatch.setenv("CONTENT_BUCKET", "content-bucket")
     monkeypatch.setenv("OWNER_SUB", OWNER)
+    monkeypatch.delenv("READER_SUBS", raising=False)
     catalog = {"documents": [{"id": "paper", "title": "Paper", "version": "abcdef0123456789"}]}
     bundle = {"data_path": "player-data.json", "objects": [{"path": "player-data.json"}, {"path": "audio/a.wav"}]}
     return FakeS3({
@@ -64,24 +66,47 @@ def _body(response: dict) -> dict:
     return json.loads(response["body"])
 
 
-def test_api_serves_only_the_owner(library) -> None:
-    assert api.handler(_event("GET /library", sub="someone-else"), s3=library)["statusCode"] == 403
-    response = api.handler(_event("GET /library"), s3=library)
+def test_api_serves_only_the_owner_and_invited_readers(library, monkeypatch) -> None:
+    table = FakeTable()
+    response = api.handler(_event("GET /library", sub=FRIEND), s3=library, table=table)
+    assert response["statusCode"] == 403 and "no access" in _body(response)["error"]
+    response = api.handler(_event("GET /library"), s3=library, table=table)
     assert _body(response) == {"documents": [{"id": "paper", "title": "Paper", "version": "abcdef0123456789"}]}
+
+    # An invited reader starts with an empty library: the owner's documents stay the owner's.
+    monkeypatch.setenv("READER_SUBS", f"{FRIEND}, ")
+    assert _body(api.handler(_event("GET /library", sub=FRIEND), s3=library, table=table)) == {"documents": []}
+    response = api.handler(_event("GET /documents/{documentId}", sub=FRIEND, document_id="paper"), s3=library, table=table)
+    assert response["statusCode"] == 404
+
+
+def test_deploys_wait_for_the_owners_reading_state_to_be_copied() -> None:
+    from dense_reader.hosting.deploy import unmigrated_documents
+
+    table = FakeTable()
+    table.items[("DOC#paper", "NOTE#01")] = {"pk": "DOC#paper", "sk": "NOTE#01"}
+    table.items[("DOC#essay", "POSITION")] = {"pk": "DOC#essay", "sk": "POSITION"}
+    assert unmigrated_documents(table, OWNER, ["paper", "essay", "fresh"]) == ["paper", "essay"]
+    copied = api.state_key(OWNER, "paper")
+    table.items[(copied, "NOTE#01")] = {"pk": copied, "sk": "NOTE#01"}
+    assert unmigrated_documents(table, OWNER, ["paper", "essay", "fresh"]) == ["essay"]
 
 
 def test_api_signs_only_objects_listed_in_the_bundle(library) -> None:
-    body = _body(api.handler(_event("GET /documents/{documentId}", document_id="paper"), s3=library))
+    table = FakeTable()
+    body = _body(api.handler(_event("GET /documents/{documentId}", document_id="paper"), s3=library, table=table))
     assert set(body["urls"]) == {"player-data.json", "audio/a.wav"}
     assert body["urls"]["audio/a.wav"].startswith("https://content.test/documents/paper/abcdef0123456789/audio/a.wav")
     for document_id in ["missing", "../library", "PAPER"]:
-        response = api.handler(_event("GET /documents/{documentId}", document_id=document_id), s3=library)
+        response = api.handler(_event("GET /documents/{documentId}", document_id=document_id), s3=library, table=table)
         assert response["statusCode"] == 404
 
 
 def test_api_without_owner_configuration_refuses_everyone(library, monkeypatch) -> None:
     monkeypatch.setenv("OWNER_SUB", "")
+    monkeypatch.setenv("READER_SUBS", FRIEND)
     assert api.handler(_event("GET /library", sub=""), s3=library)["statusCode"] == 403
+    assert api.handler(_event("GET /library", sub=FRIEND), s3=library)["statusCode"] == 403
 
 
 def _load_roles():
@@ -417,7 +442,7 @@ def test_notes_can_be_added_listed_edited_and_deleted(library) -> None:
         assert call("POST /documents/{documentId}/notes", body=bad)[0] == 400
 
 
-def test_reading_state_is_owner_only_and_for_published_documents(library) -> None:
+def test_reading_state_is_for_readers_and_published_documents(library) -> None:
     table = FakeTable()
     assert api.handler(_state_event("GET /documents/{documentId}/notes", sub="someone"), s3=library, table=table)["statusCode"] == 403
     assert api.handler(_state_event("GET /documents/{documentId}/notes", document_id="unpublished"), s3=library, table=table)["statusCode"] == 404
@@ -536,27 +561,43 @@ def test_hosted_reader_syncs_position_and_notes(tmp_path) -> None:
 
 
 
-def test_notes_export_as_markdown_by_kind() -> None:
-    from dense_reader.hosting.notes_export import fetch_notes, render_markdown
+def test_notes_export_as_markdown_by_kind_and_reader() -> None:
+    from dense_reader.hosting.notes_export import fetch_notes, readers_to_export, render_markdown
 
     table = FakeTable()
-    for index, (kind, text) in enumerate([("feedback", "Replay should be bigger."), ("research", "Check Roger 2023."),
-                                          ("feedback", "Table gap too short.\nMaybe 10 s.")]):
-        note_id = f"{index:032x}"
-        table.items[("DOC#paper", f"NOTE#{note_id}")] = {
-            "pk": "DOC#paper", "sk": f"NOTE#{note_id}", "id": note_id, "kind": kind, "text": text,
-            "anchor": {**ANCHOR, "unit_index": 10 + index}, "created_at": f"2030-01-0{index + 1}T09:30:00.000+00:00",
-            "updated_at": f"2030-01-0{index + 1}T09:30:00.000+00:00",
+    notes_by_reader = {OWNER: [("feedback", "Replay should be bigger."), ("research", "Check Roger 2023.")],
+                       FRIEND: [("feedback", "Table gap too short.\nMaybe 10 s."), ("research", "Private thought.")]}
+    for number, (sub, kind, text) in enumerate((sub, kind, text) for sub, notes in notes_by_reader.items()
+                                               for kind, text in notes):
+        note_id = f"{number:032x}"
+        pk = api.state_key(sub, "paper")
+        table.items[(pk, f"NOTE#{note_id}")] = {
+            "pk": pk, "sk": f"NOTE#{note_id}", "id": note_id, "kind": kind, "text": text,
+            "anchor": {**ANCHOR, "unit_index": 10 + number}, "created_at": f"2030-01-0{number + 1}T09:30:00.000+00:00",
+            "updated_at": f"2030-01-0{number + 1}T09:30:00.000+00:00",
         }
-    notes = fetch_notes(table, "paper")
-    markdown = render_markdown("Paper", "paper", "feedback", notes)
+    labels = {OWNER: "owner", FRIEND: "R1"}
+
+    def export(kind, reader=None):
+        chosen = readers_to_export(labels, kind, reader)
+        notes = [{**note, "reader": label} for sub, label in chosen.items() for note in fetch_notes(table, sub, "paper")]
+        return render_markdown("Paper", "paper", kind, notes)
+
+    # Feedback comes from every reader, labelled; research notes only from the owner unless a reader is named.
+    markdown = export("feedback")
     assert markdown.startswith("# Feedback notes: Paper\n")
-    assert "2 notes, oldest first" in markdown
-    assert "## Sentence 11 · 2030-01-01 09:30 UTC" in markdown and "## Sentence 13" in markdown
-    assert "Check Roger" not in markdown
+    assert "2 notes, oldest first, from R1, owner." in markdown
+    assert "## Sentence 11 · owner · 2030-01-01 09:30 UTC" in markdown and "## Sentence 13 · R1 ·" in markdown
+    assert "Check Roger" not in markdown and "Private thought" not in markdown
     assert "> The encoder returns E." in markdown and "Table gap too short.\nMaybe 10 s." in markdown
-    everything = render_markdown("Paper", "paper", "all", notes)
-    assert "## Sentence 12 · research" in everything
+    assert "Private thought" not in export("research") and "Check Roger" in export("research")
+    assert "Private thought" not in export("all") and "## Sentence 12 · owner · research" in export("all")
+    assert "Private thought" in export("research", "R1") and "Check Roger" not in export("research", "R1")
+    with pytest.raises(ValueError, match="No reader is labelled"):
+        readers_to_export(labels, "feedback", "someone")
+    # Without reader labels, headings keep their earlier form.
+    plain = render_markdown("Paper", "paper", "feedback", fetch_notes(table, OWNER, "paper"))
+    assert "## Sentence 11 · 2030-01-01 09:30 UTC" in plain and plain.count("## Sentence") == 1
 
 
 def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
@@ -577,7 +618,10 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
     cors = {"Access-Control-Allow-Origin": "https://reader.test"}
     failed = {"id": "f" * 32, "url": "https://example.org/blocked", "kind": "web", "status": "failed",
               "message": "Capture failed: the site answered 403", "submitted_at": "t", "updated_at": "t"}
-    server = {"items": [failed], "calls": []}
+    waiting = {"id": "e" * 32, "url": "https://example.org/long", "kind": "web", "status": "needs_approval",
+               "message": "Speech would cost about $2.50, above your $2.00 per-document limit; the owner can approve it",
+               "submitted_at": "t", "updated_at": "t"}
+    server = {"items": [failed, waiting], "calls": [], "deny": False}
 
     def handle(route, request):
         url = urlparse(request.url)
@@ -603,11 +647,13 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
 
         path, method = url.path, request.method
         server["calls"].append((method, path, request.post_data))
+        if server["deny"]:
+            return reply(403, {"error": "This account has no access to the library"})
         if path == "/library":
             return reply(200, {"documents": [{"id": "paper", "title": "Paper", "version": version},
                                              {"id": "essay", "title": "Essay", "version": version}]})
         if path == "/queue" and method == "GET":
-            return reply(200, {"items": server["items"]})
+            return reply(200, {"items": server["items"], "can_approve": False})
         if path == "/queue" and method == "POST":
             address = json.loads(request.post_data)["url"]
             if not address.startswith("https://"):
@@ -646,6 +692,10 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
         failed_row = page.locator('.queue-item[data-status="failed"]')
         assert "Failed · Capture failed: the site answered 403" in failed_row.inner_text()
         assert failed_row.locator("a.queue-source").get_attribute("rel") == "noreferrer"
+        # A reader who cannot approve sees why the source waits, but no Approve button.
+        waiting_row = page.locator('.queue-item[data-status="needs_approval"]')
+        assert "the owner can approve it" in waiting_row.inner_text()
+        assert waiting_row.locator("button", has_text="Approve").count() == 0
 
         # A refused address is explained; a good one is added and shown as waiting.
         page.locator("#source-url").fill("ftp://example.org/x")
@@ -673,5 +723,11 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
         page.wait_for_selector(".passage")
         page.locator("#library-button").click()
         page.wait_for_selector("#queue-list .queue-item")
+
+        # An account the API does not accept is told so and can sign out.
+        server["deny"] = True
+        page.reload()
+        page.locator("#account-status", has_text="no access").wait_for()
+        assert page.locator("#account-button").inner_text() == "Sign out"
         assert not problems, problems
         launched.close()

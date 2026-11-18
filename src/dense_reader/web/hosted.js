@@ -14,6 +14,8 @@
   let accessExpiresAt = 0;
 
   class SignInNeeded extends Error {}
+  // Signed in, but not as the owner or a reader the owner invited.
+  class NoAccess extends Error {}
 
   function show(text, buttonLabel, onClick) {
     accountStatus.textContent = text;
@@ -125,6 +127,7 @@
         accessToken = null;
         continue;
       }
+      if (response.status === 403 && !allow.includes(403)) throw new NoAccess();
       if (!response.ok && !allow.includes(response.status)) {
         throw new Error(`Library service answered ${response.status}`);
       }
@@ -251,12 +254,14 @@
   window.addEventListener('hashchange', () => location.reload());
 
   // The queue of sources the owner's computer prepares (decision “Queue sources from
-  // the reader and process them on the owner's computer”).
+  // the reader and process them on the owner's computer”). Each reader sees their own;
+  // only the owner can approve speech above a limit.
   const STATUS_LABELS = {
     queued: 'Waiting', processing: 'Processing', published: 'Ready', failed: 'Failed',
     needs_approval: 'Needs approval',
   };
   let queueTimer = null;
+  let canApprove = false;
   async function queueAction(item, method, body) {
     const response = await call(`/queue/${encodeURIComponent(item.id)}`, { method, body, allow: [404, 409] });
     if (response.status === 409) {
@@ -281,7 +286,7 @@
     const list = document.querySelector('#queue-list');
     const note = document.querySelector('#queue-note');
     note.textContent = items.length ? '' :
-      'Nothing in the queue. Sources you add are prepared on your computer the next time it processes the queue.';
+      'Nothing in the queue. Sources you add are prepared the next time the queue is processed.';
     list.replaceChildren(...items.map((item) => {
       const row = element('li', 'queue-item');
       row.dataset.status = item.status;
@@ -290,7 +295,7 @@
       row.append(element('div', 'queue-status', item.message ? `${label} · ${item.message}` : label));
       const actions = element('div', 'queue-actions');
       if (item.status === 'published' && item.document_id) actions.append(documentLink(item.document_id, 'Open'));
-      if (item.status === 'needs_approval') {
+      if (item.status === 'needs_approval' && canApprove) {
         actions.append(actionButton('Approve', () => queueAction(item, 'PATCH', { action: 'approve' })));
       }
       if (item.status === 'failed') actions.append(actionButton('Retry', () => queueAction(item, 'PATCH', { action: 'retry' })));
@@ -311,7 +316,9 @@
   }
   async function refreshQueue() {
     clearTimeout(queueTimer);
-    const { items } = await api('/queue');
+    const answer = await api('/queue');
+    const { items } = answer;
+    canApprove = answer.can_approve === true;
     renderQueue(items);
     // Keep watching while the computer has work to do.
     if (items.some((item) => item.status === 'queued' || item.status === 'processing')) {
@@ -331,15 +338,21 @@
     button.disabled = true;
     result.textContent = 'Adding…';
     try {
-      const response = await call('/queue', { method: 'POST', body: { url }, allow: [400] });
+      const response = await call('/queue', { method: 'POST', body: { url }, allow: [400, 409] });
       const answer = await response.json();
-      if (response.status === 400) {
+      if (response.status === 400 || response.status === 409) {
         result.textContent = `Not added: ${answer.error}`;
         return;
       }
       input.value = '';
-      result.textContent = answer.duplicate ? 'That link is already in the queue.' :
-        'Added. Your computer will prepare it the next time it processes the queue.';
+      if (answer.duplicate) {
+        result.textContent = answer.item.status === 'published' ? 'That source is already in your library.' :
+          'That link is already in the queue.';
+      } else if (answer.item.status === 'published') {
+        result.textContent = 'Added. It was already prepared, so it is ready now.';
+      } else {
+        result.textContent = 'Added. It will be prepared the next time the queue is processed.';
+      }
       await refreshQueue();
     } catch (error) {
       result.textContent = `Not added: ${error.message}`;
@@ -410,6 +423,10 @@
     } catch (error) {
       if (error instanceof SignInNeeded) {
         show('Please sign in.', 'Sign in', beginSignIn);
+        return;
+      }
+      if (error instanceof NoAccess) {
+        show('This account has no access to the library yet.', 'Sign out', signOut);
         return;
       }
       show(`Something went wrong: ${error.message}`, 'Try again', () => location.reload());
