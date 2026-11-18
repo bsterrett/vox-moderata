@@ -81,6 +81,29 @@ def ingest_html(url: str, slug: str, runs_dir: Path) -> Path:
     return run_dir
 
 
+def extract_html_capture(run_dir: Path, previous: SpikeDocument) -> SpikeDocument:
+    """Re-extract a run from the capture it already holds (static, or the rendered
+    fallback if that was used), keeping its identity and source addresses."""
+    rendered = any("browser-rendered fallback used" in warning for warning in previous.warnings)
+    capture = run_dir / "source" / ("rendered.html" if rendered else "source.html")
+    html_text = capture.read_text(encoding="utf-8", errors="replace")
+    folder = run_dir / ("extraction-rendered" if rendered else "extraction-static")
+    title, blocks, variant_name = select_best_variant(extract_variants(html_text, previous.resolved_url, folder),
+                                                      previous.resolved_url)
+    if not title or title.strip().isdigit():
+        title = title_from_html(html_text) or previous.title
+    return SpikeDocument(
+        slug=previous.slug,
+        source_url=previous.source_url,
+        resolved_url=previous.resolved_url,
+        title=title,
+        blocks=blocks,
+        narration_units=segment_blocks(blocks),
+        warnings=[f"re-extracted from the preserved {'rendered' if rendered else 'static'} capture; "
+                  f"selected variant: {variant_name}"],
+    )
+
+
 def ingest_pdf(url: str, slug: str, runs_dir: Path) -> Path:
     run_dir = runs_dir / slug
     source_path = run_dir / "source" / "source.pdf"
@@ -278,6 +301,11 @@ def build_parser() -> argparse.ArgumentParser:
         "resegment-run", help="Regenerate narration units from preserved blocks without refetching"
     )
     resegment_parser.add_argument("--run-dir", type=Path, required=True)
+
+    reprocess_html_parser = subparsers.add_parser(
+        "reprocess-html-run", help="Re-extract a preserved HTML capture without refetching it"
+    )
+    reprocess_html_parser.add_argument("--run-dir", type=Path, required=True)
 
     reprocess_pdf_parser = subparsers.add_parser(
         "reprocess-pdf-run", help="Reprocess a preserved PDF source without refetching it"
@@ -589,6 +617,14 @@ def main() -> None:
         )
         write_document(document, args.run_dir)
         print(f"{len(document.narration_units)} narration units")
+        return
+
+    if args.command == "reprocess-html-run":
+        previous = load_run_document(args.run_dir)
+        document = extract_html_capture(args.run_dir, previous)
+        write_document(document, args.run_dir)
+        print(f"{len(document.blocks)} blocks; {sum(block.kind == 'image' for block in document.blocks)} figures; "
+              f"{len(document.narration_units)} units")
         return
 
     if args.command == "reprocess-pdf-run":

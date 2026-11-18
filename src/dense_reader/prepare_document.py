@@ -174,9 +174,14 @@ def prepare_document(
     return prepared, report
 
 
+# SVG figures are shown only as images, where scripts never run; files that carry
+# active content anyway are not kept.
+UNSAFE_SVG = re.compile(rb"<script|<foreignObject|\son[a-z]+\s*=|javascript:", re.IGNORECASE)
+
+
 def _image_suffix(url: str) -> str:
     suffix = Path(urlparse(url).path).suffix.lower()
-    return suffix if suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp"} else ".png"
+    return suffix if suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"} else ".png"
 
 
 def fetch_figures(document: SpikeDocument, run_dir: Path) -> int:
@@ -193,6 +198,10 @@ def fetch_figures(document: SpikeDocument, run_dir: Path) -> int:
         target = run_dir / relative
         if not target.exists():
             capture_url(source, target, timeout_seconds=60.0)
+        if target.suffix == ".svg" and UNSAFE_SVG.search(target.read_bytes()):
+            target.unlink()
+            attributes["figure_omitted"] = "The SVG file contains scripts or event handlers"
+            continue
         attributes["local_image_path"] = relative
         count += 1
     return count

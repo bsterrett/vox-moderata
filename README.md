@@ -191,7 +191,8 @@ catalog changes last.
 After changing segmentation code, `resegment-run --run-dir <run>` rebuilds
 narration units from the preserved blocks and OCR without refetching; rerun
 `synthesize-sapi` and `audit-run` afterwards. `reprocess-pdf-run` does the same for
-a preserved PDF.
+a preserved PDF, and `reprocess-html-run` re-extracts a preserved HTML capture
+(for example, after an extraction fix) without refetching it.
 
 ### Optional paid Polly comparison
 

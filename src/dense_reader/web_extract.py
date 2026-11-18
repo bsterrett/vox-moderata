@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
+from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -35,6 +36,15 @@ LIST_MARKER = re.compile(
 BACKLINK_MARKER = re.compile(r"\^|↩[\ufe0e\ufe0f]?")
 
 
+# A figure embedded as <object data="….svg">, as arXiv's HTML papers often do.
+SVG_OBJECT = re.compile(r"<object\b([^>]*)>(.*?)</object>", re.IGNORECASE | re.DOTALL)
+OBJECT_ATTRIBUTE = re.compile(r"([a-zA-Z-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+# Trafilatura keeps only images whose address looks like a raster file, so a
+# rewritten SVG figure carries this marker through extraction; it is removed again
+# when the figure becomes a block.
+SVG_MARKER = "#dense-reader-svg.png"
+
+
 @dataclass(slots=True)
 class ImageCandidate:
     order: int
@@ -44,6 +54,28 @@ class ImageCandidate:
     width: str | None
     height: str | None
     nearby_text: str
+
+
+def svg_objects_as_images(html: str) -> str:
+    """Rewrite SVG <object> figures as <img>, so extraction keeps them as figures.
+
+    Only objects that declare an SVG type or point at an .svg file change; the rest
+    of the page is left exactly as captured.
+    """
+
+    def replace(match: re.Match) -> str:
+        attributes = {name.lower(): first or second for name, first, second in OBJECT_ATTRIBUTE.findall(match.group(1))}
+        data = attributes.get("data", "")
+        is_svg = attributes.get("type", "").lower() == "image/svg+xml" or data.lower().split("?")[0].endswith(".svg")
+        if not data or not is_svg:
+            return match.group(0)
+        kept = {name: attributes[name] for name in ("width", "height", "class", "id") if attributes.get(name)}
+        alt = attributes.get("aria-label") or attributes.get("title") or "Refer to caption"
+        extra = "".join(f' {name}="{escape(value, quote=True)}"' for name, value in kept.items())
+        source = escape(data.split("#")[0] + SVG_MARKER, quote=True)
+        return f'<img src="{source}" alt="{escape(alt, quote=True)}"{extra}>'
+
+    return SVG_OBJECT.sub(replace, html)
 
 
 def inventory_images(html: str, source_url: str) -> list[ImageCandidate]:
@@ -58,7 +90,7 @@ def inventory_images(html: str, source_url: str) -> list[ImageCandidate]:
         candidates.append(
             ImageCandidate(
                 order=index,
-                src=urljoin(source_url, raw_src),
+                src=urljoin(source_url, raw_src.removesuffix(SVG_MARKER)),
                 alt=(image.get("alt") or "").strip(),
                 title=(image.get("title") or "").strip(),
                 width=image.get("width"),
@@ -88,6 +120,7 @@ def title_from_html(html: str) -> str | None:
 
 def extract_variants(html: str, source_url: str, output_dir: Path) -> dict[str, str]:
     output_dir.mkdir(parents=True, exist_ok=True)
+    html = svg_objects_as_images(html)
     common = {
         "url": source_url,
         "include_comments": False,
@@ -230,7 +263,7 @@ def blocks_from_xml(xml: str, source_url: str) -> tuple[str | None, list[Block]]
         if links:
             attributes["links"] = links
         if kind == "image" and attributes.get("src"):
-            attributes["src"] = urljoin(source_url, attributes["src"])
+            attributes["src"] = urljoin(source_url, attributes["src"].removesuffix(SVG_MARKER))
         attributes.update(extra_attributes or {})
         quote_path = innermost("quote")
         if quote_path:

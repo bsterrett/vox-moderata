@@ -688,7 +688,13 @@ Update 2026-11-18: the first source queued from the phone, arXiv 2410.03768
 Polly. Claude's policy (reported USD 0.07) read all 67 expressions and skipped the
 references, the prompt appendices B.3–B.4, and the transcript appendix E. Only one
 of about fifteen figures reached the page: the paper embeds most figures as SVG
-`<object>` elements, which extraction does not yet handle.
+`<object>` elements, which extraction did not handle. Fixed the same day: such
+objects are rewritten as images before extraction (carrying a marker past
+trafilatura's raster-only image check), SVG files are copied only when they hold
+no scripts or event handlers, and bundles serve them as `image/svg+xml`, shown
+only in `<img>` elements. The paper was re-extracted from its saved capture and
+republished with all 20 figures; its 548 sentences were unchanged, so no speech
+was regenerated.
 
 ## Open
 
