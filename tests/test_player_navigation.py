@@ -318,11 +318,11 @@ def test_section_tracks_stop_after_speech_and_bake_the_table_gap(browser, tmp_pa
     page, errors = _open(browser, _player(tmp_path, tracks=True))
     audio = page.locator("#audio")
 
-    # Format B is chosen when tracks exist. One section; the table unit (1) is
-    # followed by the reader's 6-second gap: offsets are [0, .3, .8], [.8, 1.1, 7.1],
-    # [7.1, 7.4, 7.9].
+    # Format B is chosen when tracks exist. One section, played from the variant with
+    # the longest baked table gap (10 s): offsets are [0, .3, .8], [.8, 1.1, 11.1],
+    # [11.1, 11.4, 11.9].
     assert page.locator("#format").input_value() == "B"
-    assert "-6-" in audio.evaluate("audio => audio.src")
+    assert "-10-" in audio.evaluate("audio => audio.src")
     page.locator("#next").click()
     assert _active(page) == "1"
     assert audio.evaluate("audio => audio.currentTime") == pytest.approx(0.8, abs=0.01)
@@ -333,29 +333,133 @@ def test_section_tracks_stop_after_speech_and_bake_the_table_gap(browser, tmp_pa
     assert audio.evaluate("audio => audio.paused")
     assert _active(page) == "1"
 
-    # Continuous: the table gap is silence in the track, then playback moves on
+    # Continuous: the table pause is silence in the track; reaching its end moves on
     # without seeking.
     page.locator("#mode").click()
     page.locator('.passage[data-index="1"]').click()
     _seek(page, 1.12)
     _wait_for_status(page, "continuing in 6 seconds")
     audio.evaluate("audio => { audio.seekCount = 0; audio.addEventListener('seeking', () => { audio.seekCount += 1; }); }")
-    _seek(page, 7.08)
+    _seek(page, 11.08)
     assert _active(page) == "2"
     assert audio.evaluate("audio => audio.seekCount") == 1  # only the test's own seek
 
-    # Pausing during the gap stops there.
+    # Pausing during the table pause stops there.
     page.locator('.passage[data-index="1"]').click()
     _seek(page, 1.12)
     _wait_for_status(page, "continuing in 6 seconds")
     page.locator("#play").click()
     _wait_for_status(page, "Paused after")
-    _seek(page, 7.08)
+    _seek(page, 11.08)
     assert _active(page) == "1"
 
-    # A different gap length switches to that track variant.
-    page.locator("#gap").select_option("10")
-    assert "-10-" in audio.evaluate("audio => audio.src")
+    # The announced length follows the reader's table pause.
+    page.locator("#timing summary").click()
+    page.locator('.nudge[data-timing="tablePause"][data-direction="-1"]').click()
+    assert page.locator("#table-pause-value").inner_text() == "5.5 s"
+    page.locator("#timing summary").click()
+    page.locator('.passage[data-index="1"]').click()
+    _seek(page, 1.12)
+    _wait_for_status(page, "continuing in 5.5 seconds")
+    assert not errors, errors
+    page.close()
+
+
+def _play_until_unit(page, index: int, timeout_ms: int = 8000) -> dict:
+    """Play from unit 0 in continuous mode; report wall time to `index` and rates used."""
+    return page.evaluate(
+        """async ([index, timeout]) => {
+            const audio = document.querySelector('#audio');
+            const rates = [];
+            let seeks = 0;
+            audio.addEventListener('ratechange', () => rates.push(audio.playbackRate));
+            audio.addEventListener('seeking', () => { seeks += 1; });
+            const started = performance.now();
+            document.querySelector('#play').click();
+            await new Promise((resolve, reject) => {
+                const check = () => {
+                    if (document.querySelector(`.passage.active[data-index="${index}"]`)) resolve();
+                    else if (performance.now() - started > timeout) reject(new Error('timed out'));
+                    else setTimeout(check, 5);
+                };
+                check();
+            });
+            const elapsed = (performance.now() - started) / 1000;
+            // A skip is requested before the browser reports its seek.
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            document.querySelector('#play').click();
+            return { elapsed, rates, seeks };
+        }""",
+        [index, timeout_ms],
+    )
+
+
+def _set_timing(page, input_id: str, value: float) -> None:
+    page.locator(f"#{input_id}").evaluate(
+        "(input, value) => { input.value = String(value); input.dispatchEvent(new Event('input')); }", value
+    )
+
+
+def test_pause_between_sentences_stretches_or_cuts_the_baked_silence(browser, tmp_path) -> None:
+    # Real playback of section tracks: unit 0 is 0.3 s of speech and 0.5 s of baked
+    # silence, so at normal speed unit 1 starts 0.3 s plus the reader's pause later.
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    page.locator("#mode").click()
+
+    _set_timing(page, "sentence-pause", 1.5)
+    longer = _play_until_unit(page, 1)
+    assert longer["elapsed"] == pytest.approx(1.8, abs=0.25)
+    assert min(longer["rates"]) < 0.5  # the silence was played slowly
+    assert longer["rates"][-1] == pytest.approx(1)  # and speech resumed at speech speed
+
+    page.locator('.passage[data-index="0"]').click()
+    _set_timing(page, "sentence-pause", 0.1)
+    shorter = _play_until_unit(page, 1)
+    assert shorter["elapsed"] == pytest.approx(0.4, abs=0.2)
+    assert shorter["seeks"] >= 1  # the rest of the silence was skipped
+    assert all(rate == pytest.approx(1) for rate in shorter["rates"])
+
+    # Speed applies to speech; the pause stays in real seconds.
+    page.locator('.passage[data-index="0"]').click()
+    _set_timing(page, "speed", 2)
+    _set_timing(page, "sentence-pause", 1.0)
+    fast = _play_until_unit(page, 1)
+    assert fast["elapsed"] == pytest.approx(0.15 + 1.0, abs=0.25)
+
+    # A table pause is cut short too: 10 s of silence is baked after unit 1.
+    page.locator('.passage[data-index="1"]').click()
+    _set_timing(page, "speed", 1)
+    _set_timing(page, "table-pause", 0.5)
+    table = _play_until_unit(page, 2)
+    assert table["elapsed"] == pytest.approx(0.3 + 0.5, abs=0.25)
+    assert table["seeks"] >= 1
+    assert not errors, errors
+    page.close()
+
+
+def test_timing_settings_persist_and_nudge(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    assert page.locator("#timing-summary").inner_text() == "Speed 1.00× · Pause 0.50 s · Table 6.0 s"
+    assert not page.locator("#timing").evaluate("details => details.open")
+    page.locator("#timing summary").click()
+    for _ in range(3):
+        page.locator('.nudge[data-timing="speed"][data-direction="1"]').click()
+    assert page.locator("#speed-value").inner_text() == "1.15×"
+    assert page.locator("#audio").evaluate("audio => audio.playbackRate") == pytest.approx(1.15)
+    _set_timing(page, "sentence-pause", 0.83)  # snapped to the 0.05 s step
+    assert page.locator("#sentence-pause-value").inner_text() == "0.85 s"
+    for _ in range(40):
+        page.locator('.nudge[data-timing="sentencePause"][data-direction="1"]').click(delay=0)
+    assert page.locator("#sentence-pause-value").inner_text() == "2.85 s"
+    for _ in range(5):
+        page.locator('.nudge[data-timing="sentencePause"][data-direction="1"]').click(delay=0)
+    assert page.locator("#sentence-pause-value").inner_text() == "3.00 s"  # capped at the maximum
+
+    page.reload()
+    page.wait_for_function("document.querySelector('#audio').readyState >= 1")
+    assert page.locator("#timing-summary").inner_text() == "Speed 1.15× · Pause 3.00 s · Table 6.0 s"
+    assert page.locator("#timing").evaluate("details => details.open")
+    assert page.locator("#audio").evaluate("audio => audio.playbackRate") == pytest.approx(1.15)
     assert not errors, errors
     page.close()
 
@@ -363,11 +467,22 @@ def test_section_tracks_stop_after_speech_and_bake_the_table_gap(browser, tmp_pa
 def test_sentence_files_play_the_table_gap_as_silent_audio(browser, tmp_path) -> None:
     page, errors = _open(browser, _player(tmp_path, tracks=True))
     audio = page.locator("#audio")
+    page.locator("#timing summary").click()
     page.locator("#format").select_option("A")
     page.locator("#mode").click()
-    page.locator('.passage[data-index="1"]').click()
-    assert audio.evaluate("audio => audio.src").endswith("unit-1.wav")
 
+    # An ordinary sentence's pause plays the shortest silent file long enough for it.
+    # (Two seconds, so the pause cannot finish on its own before the test ends it.)
+    _set_timing(page, "sentence-pause", 2)
+    assert audio.evaluate("audio => audio.src").endswith("unit-0.wav")
+    audio.evaluate("audio => audio.dispatchEvent(new Event('ended'))")
+    assert audio.evaluate("audio => audio.src").endswith("gap-2s.wav")
+    assert "continuing in" not in page.locator("#status").inner_text()
+    audio.evaluate("audio => audio.dispatchEvent(new Event('ended'))")
+    assert _active(page) == "1"
+
+    # A table's pause is announced.
+    assert audio.evaluate("audio => audio.src").endswith("unit-1.wav")
     audio.evaluate("audio => audio.dispatchEvent(new Event('ended'))")
     assert audio.evaluate("audio => audio.src").endswith("gap-6s.wav")
     assert "continuing in 6 seconds" in page.locator("#status").inner_text()
@@ -489,7 +604,9 @@ def test_previous_soon_after_a_sentence_starts_goes_back(navigation) -> None:
 
 def test_previous_after_a_stop_replays_the_sentence_that_ended(browser, tmp_path) -> None:
     page, errors = _open(browser, _player(tmp_path, tracks=True))
+    page.locator("#timing summary").click()
     page.locator("#format").select_option("A")
+    page.locator("#timing summary").click()
     page.locator("#next").click()
     assert _active(page) == "1"
     page.locator("#audio").evaluate("audio => audio.dispatchEvent(new Event('ended'))")

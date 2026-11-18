@@ -10,7 +10,8 @@ phone test” record why.
 The results choose:
 
 - audio format A (one file per sentence) or B (one track per section);
-- the table gap length (2, 6, or 10 seconds);
+- the table pause length (a continuous setting since 2026-11-17, at first 2, 6, or
+  10 seconds);
 - whether the provisional control mapping, including the two-press section
   skip, holds on the lock screen.
 
@@ -36,9 +37,12 @@ Android is needed.
     5.1) and unit 250 (Appendix C);
   - LaTeX is read through AI-written readings, labelled on screen.
 - **Format A:** one file per sentence. A table gap plays a silent file of the
-  chosen length.
+  chosen length. (Since 2026-11-17 every pause plays a silent file, slowed or cut
+  short to the chosen length.)
 - **Format B:** one track per section with half a second of silence between
   sentences; the table gap is baked into its own variant of the affected track.
+  (Since 2026-11-17 the player uses the 10-second variant and slows or cuts short
+  the silence to the reader's pause settings.)
   The player turns the playhead position into sentence boundaries. In
   stop-after-sentence mode it pauses inside the silence; a local check measured
   stops 65–195 ms after speech ended.
@@ -55,7 +59,8 @@ Android is needed.
   - the subtitle shows the position, mode, and format, for example
     “153 / 266 · Continuous · B”;
   - when a figure or table is active, it is the artwork.
-- **Screen:** a large one-tap mode switch, audio-format and table-gap choices, and
+- **Screen:** a large one-tap mode switch, audio-format and table-gap choices
+  (since 2026-11-17 a timing panel with speed and pause sliders), and
   the active passage scrolled into view on unlock. The player opens in the last
   mode used; on first use it starts in stop-after-each-sentence mode.
 
@@ -70,11 +75,12 @@ main candidate, so test it first; repeat the checks marked A/B with format A.
 | 2 | Continuous mode, 20 sentences in a row: any stalls? Count noticeable gaps and clipped words. | | |
 | 3 | Stop-after-sentence mode: lock-screen Play moves on after the phone sat stopped for 10 seconds, 2 minutes, 10 minutes, and 30 minutes. Note when the controls disappear, if they do. | | |
 | 4 | Previous once restarts the sentence; twice quickly goes back one sentence. Next moves on; twice quickly skips to the next section. | | — |
-| 5 | Continuous mode through the table at unit 153 (section 5.1): which gap length is right? Pausing during the gap stops there, and Play then moves on. | | — |
+| 5 | Continuous mode through the table at unit 153 (section 5.1): what pause after tables feels right? Pausing during the gap stops there, and Play then moves on. | | — |
 | 6 | Unlock during or after the table: the table and the active passage are on screen. | | — |
 | 7 | Optional: headset play/pause works; a figure shows as lock-screen artwork. | | |
 | 8 | Unlocked: ✎ Note adds a note to the current sentence, and a long press on another sentence opens the editor for that one. Dictate one note with the keyboard microphone. Reload: the notes are still there. | | — |
 | 9 | Stop on the phone, open the reader on the desktop: it starts at the phone's sentence. Move on a few sentences there, then return to the phone: it offers “Go there” or “Stay here”. | | — |
+| 10 | Locked, continuous mode: with the pause between sentences at 2 s and then at 0 s, pauses sound right, the next sentence never starts slowed, and the lock-screen controls stay. At 0.75× and 1.75×, any warble or clipped consonants? | | |
 
 For check 3, stop-after-sentence mode in format A leaves the audio “ended” after
 each sentence, while format B leaves it paused partway through a track. If
@@ -151,3 +157,10 @@ no signed link can expire; and the docs now agree on what is deployed.
 The owner listened to format B. Not yet tried: long stops with the screen
 locked (check 3) and the table gap (check 5), which the first listen did not
 reach.
+
+### Further phone listening, 2026-11-16
+
+More listening on the phone went well, and the larger Replay button is right.
+Switching between the phone and the computer (check 9) is not yet tried. The
+owner asked for continuous speed and pause controls, built on 2026-11-17 (check
+10), and for a queue of new sources to process.

@@ -1,10 +1,10 @@
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
 * { box-sizing: border-box; }
 body { margin: 0; background: #f1eee8; color: #222; }
-main { max-width: 52rem; margin: auto; padding: 1rem 1rem 17rem; overflow-wrap: anywhere; }
+main { max-width: 52rem; margin: auto; padding: 1rem 1rem calc(var(--dock-height, 16rem) + 1rem); overflow-wrap: anywhere; }
 h1 { font: 700 clamp(1.5rem, 5vw, 2.5rem)/1.12 Georgia, serif; }
 .source { color: #4c5e57; }
-.passage { font: 1.2rem/1.65 Georgia, serif; padding: .7rem .85rem; border-radius: .65rem; scroll-margin-block: 7rem 17rem; }
+.passage { font: 1.2rem/1.65 Georgia, serif; padding: .7rem .85rem; border-radius: .65rem; scroll-margin-block: 7rem calc(var(--dock-height, 16rem) + 1rem); }
 .passage.active { background: #fff4bf; box-shadow: inset .25rem 0 #a44b2a; }
 .passage.heading { font-weight: 700; font-size: 1.35rem; }
 .passage.generated { color: #5e5148; font-style: italic; }
@@ -19,7 +19,7 @@ h1 { font: 700 clamp(1.5rem, 5vw, 2.5rem)/1.12 Georgia, serif; }
 .visual figcaption { margin-top: .5rem; color: #555; font-size: .85rem; }
 .dock { position: fixed; inset: auto 0 0; padding: .7rem max(.7rem, env(safe-area-inset-right)) calc(.7rem + env(safe-area-inset-bottom)) max(.7rem, env(safe-area-inset-left)); background: #202522; color: white; box-shadow: 0 -4px 24px #0004; }
 .status { max-width: 52rem; margin: 0 auto .55rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.controls, .settings { max-width: 52rem; margin: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; }
+.controls { max-width: 52rem; margin: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; }
 button, select { min-height: 2.8rem; border: 0; border-radius: 1.4rem; padding: 0 .9rem; font: inherit; }
 button { min-width: 3.2rem; font-weight: 700; }
 .top-row { display: flex; gap: .5rem; max-width: 52rem; margin: 0 auto .6rem; }
@@ -54,8 +54,25 @@ dialog.note-editor::backdrop { background: #0008; }
 .visual.expanded { position: fixed; inset: 0; z-index: 20; margin: 0; border-radius: 0; overflow: auto; background: #111; }
 .visual.expanded img { max-height: none; max-width: 100%; cursor: zoom-out; }
 .visual.expanded figcaption { color: #ddd; }
-.settings { margin-top: .55rem; font-size: .9rem; }
-.settings label { display: flex; gap: .35rem; align-items: center; }
+.timing { max-width: 52rem; margin: .45rem auto 0; font-size: .9rem; }
+.timing summary { min-height: 2.4rem; display: flex; align-items: center; justify-content: center; gap: .45rem; color: #d8d2c4; cursor: pointer; list-style: none; font-variant-numeric: tabular-nums; }
+.timing summary::-webkit-details-marker { display: none; }
+.timing summary::before { content: "▸"; }
+.timing[open] summary::before { content: "▾"; }
+.timing-panel { display: grid; gap: .7rem; padding: .3rem 0 .2rem; }
+.slider { display: grid; grid-template-columns: 2.8rem 1fr 2.8rem; grid-template-areas: "label label value" "less range more"; gap: .15rem .6rem; align-items: center; }
+.slider label { grid-area: label; }
+.slider output { grid-area: value; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.slider .nudge[data-direction="-1"] { grid-area: less; }
+.slider .nudge[data-direction="1"] { grid-area: more; }
+.nudge { min-width: 2.8rem; padding: 0; font-size: 1.3rem; }
+.slider input[type=range] { grid-area: range; width: 100%; height: 2.8rem; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; }
+.slider input[type=range]::-webkit-slider-runnable-track { height: .45rem; border-radius: .3rem; background: #59615c; }
+.slider input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 1.7rem; height: 1.7rem; margin-top: -.625rem; border-radius: 50%; background: #f0c75e; }
+.slider input[type=range]::-moz-range-track { height: .45rem; border-radius: .3rem; background: #59615c; }
+.slider input[type=range]::-moz-range-thumb { width: 1.7rem; height: 1.7rem; border: 0; border-radius: 50%; background: #f0c75e; }
+.slider input[type=range]:focus-visible { outline: 2px solid #f0c75e; outline-offset: 2px; }
+.format { display: flex; gap: .4rem; align-items: center; justify-content: center; }
 @media (prefers-color-scheme: dark) {
   body { background: #171a18; color: #eee; }
   .passage.active { background: #5b4b16; }

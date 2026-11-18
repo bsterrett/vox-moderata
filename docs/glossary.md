@@ -70,6 +70,12 @@ should not change without a decision-log entry.
 - **Audio format A / B:** one audio file per sentence (A), or one track per
   section with silence between sentences (B). Both are being compared on the
   phone.
+- **Pause between sentences / pause after tables:** the reader's timing settings,
+  in real seconds, for the silence after an ordinary sentence and after a table
+  announcement in continuous mode. A pause after a table is interruptible: Play or
+  Pause during it stops there.
+- **Stretched silence:** how the player sets a pause's length: the silence already
+  in the audio is played more slowly to lengthen it, or skipped to shorten it.
 - **Disposition:** how a unit or block takes part in listening:
   - **speak:** narrated in sequence;
   - **inspect:** announced, then left for the reader to look at, such as a dense

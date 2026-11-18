@@ -232,7 +232,8 @@ reader can inspect the visible table. The duration is intentionally tunable and
 does not belong to a speech provider. (The eyes-free decision below makes two
 seconds likely too short. The owner has since chosen to continue after a pause
 rather than wait for Play; the lock-screen test below makes the length a 2, 6, or
-10 second setting played as real silence.)
+10 second setting played as real silence, and “Make speed and pauses continuous
+settings” makes it a continuous setting.)
 
 Alternatives considered: reading citations inline, announcing them briefly
 (“citation available”), and reading footnotes at the end of the containing
@@ -397,7 +398,8 @@ over home Wi-Fi. Two audio formats are compared:
 In continuous mode, a table announcement is followed by real silence of 2, 6, or
 10 seconds, chosen in the player, and playback then continues; pausing during the
 silence stops there. This replaces the earlier two-second timer, which a locked
-phone may delay.
+phone may delay. (Since 2026-11-17 the length is a continuous setting; see “Make
+speed and pauses continuous settings”.)
 
 Reasons: whether Chrome on the owner's Pixel keeps lock-screen controls through
 short clips and long sentence-mode stops is the riskiest open question, and it
@@ -585,6 +587,47 @@ gains read-only access for export, and the foundation API accepts `POST`,
 `PATCH`, and `DELETE` from the reader. These are applied by rerunning the
 foundation script. Notes are private reading state, like the position.
 
+### 2026-11-17 — Make speed and pauses continuous settings
+
+The owner asked for fine-grained control of timing, finding dropdowns too coarse.
+The player's settings row becomes a collapsible timing panel with three sliders,
+each with − and + buttons for single steps:
+
+- **Speed:** 0.5× to 2.5× in steps of 0.05, applied while dragging. Chrome changes
+  speed by time-stretching with the pitch preserved (WSOLA, an overlap-and-add
+  method) rather than by resampling, so no aliasing is introduced; very slow or
+  fast speech can warble slightly.
+- **Pause between sentences:** 0 to 3 seconds in steps of 0.05, default 0.5 (the
+  silence format B already had). Polly leaves about 0.1 seconds of silence at each
+  end of a clip, so the gap between words is the setting plus about 0.2 seconds.
+- **Pause after tables:** 0 to 30 seconds in steps of 0.5, default 6, replacing
+  the 2, 6, or 10 second choice.
+
+Pauses are measured in real seconds, so changing the speed does not change them.
+The settings belong to the device, not to a document, and are not synchronized.
+
+Pauses stay real silence in the audio. The player plays a pause's silence more
+slowly (down to 1/16 speed) to lengthen it, or skips the rest to shorten it,
+re-measuring elapsed time as it goes, and plays the last moment at speech speed so
+the next sentence never starts slowed. The audio element keeps playing throughout,
+which is what kept the lock-screen controls in the first listen. Format B uses the
+track variant with the longest baked table gap (10 seconds); format A now plays a
+silent file after every sentence, so both formats pause alike, at the cost of one
+more file switch per sentence in format A.
+
+Reasons: the owner's request; and silence that is already in the audio needs no
+regenerated audio, no extra downloads, and no timer that a locked phone may delay.
+
+Alternatives considered: dropdowns with more steps; synthesizing speech at other
+rates with Polly (paid, and not continuous); waiting on a timer with the audio
+paused (unreliable when locked, and it shows Play on the lock screen); rebuilding
+tracks with longer baked silence (larger downloads); scheduling audio with the Web
+Audio API (no lock-screen controls).
+
+Consequences: no audio is regenerated or republished. The 2- and 6-second track
+variants are no longer played. Whether stretched silence behaves on the locked
+phone is untested and is added to the phone test.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -608,7 +651,8 @@ foundation script. Notes are private reading state, like the position.
 - Whether later cloud audio generation works on whole documents or just ahead of
   the reading position; the first hosted slice uses locally prepared audio
 - Eyes-free handling of inspection content: how long the table pause lasts
-  (being tested at 2, 6, and 10 seconds) and what the announcement says
+  (a continuous setting since 2026-11-17, default 6 seconds; the preferred
+  length is not yet known) and what the announcement says
 - Which AI model produces narration aids, when it runs, and how its output is
   reviewed (settled for the Hidden Messages spike only)
 - Whether blocks and prepared narration share one disposition field (see

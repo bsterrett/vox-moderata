@@ -37,7 +37,9 @@ on the Pixel, on 2026-11-15, went well; the
 has the feedback and the changes made from it.
 
 Notes on sentences (marked Research or Feedback) and cross-device resume are
-deployed (2026-11-15) and waiting for the owner's first try on the phone.
+deployed (2026-11-15); switching devices is not yet tried. Speed, the pause
+between sentences, and the pause after tables are continuous sliders
+(2026-11-17).
 Not built yet: compressed audio and a library of more than one document. Polly spending so far is USD 0.65 of a USD 5
 allowance; the USD 50/month hosting target is a planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).

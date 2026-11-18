@@ -16,14 +16,27 @@ const status = document.querySelector('#status');
 const play = document.querySelector('#play');
 const modeButton = document.querySelector('#mode');
 const formatSelect = document.querySelector('#format');
-const gapSelect = document.querySelector('#gap');
 const speed = document.querySelector('#speed');
+const sentencePauseInput = document.querySelector('#sentence-pause');
+const tablePauseInput = document.querySelector('#table-pause');
+const timingPanel = document.querySelector('#timing');
 const MODE_LABELS = { continuous: 'Continuous', manual: 'Stop after each sentence' };
 // Format B boundaries are found from timeupdate events, which arrive about every
-// quarter second; the silence between sentences absorbs that delay.
+// quarter second, and from a timer set for the end of each sentence's speech.
 const SPEECH_END_TOLERANCE = 0.03;
 const TRACK_END_TOLERANCE = 0.05;
+// Pauses are real silence in the audio, played slower to lengthen them or cut short
+// (decision 2026-11-17). Chrome accepts playback rates from 1/16 to 16.
+const MIN_RATE = 0.0625;
+// The last of a stretched silence plays at speech speed, so the next sentence never
+// starts slowed down; Polly's own leading silence (about 0.1 s) adds a margin.
+const SETTLE_SECONDS = 0.06;
+const TIMING_DEFAULTS = { speed: 1, sentencePause: 0.5, tablePause: 6 };
+const timingKey = 'dense-reader-spike:timing';
 let advanceTimer = null;
+let speechTimer = null;
+let silenceTimer = null;
+let silence = null; // the pause now playing: { end (media s), wanted, spent (wall s), since }
 let audioRole = null; // 'unit' (format A), 'gap' (format A table silence), or 'track' (format B)
 let loadedPath = null;
 let boundaryHandled = false;
@@ -47,8 +60,46 @@ const device = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'phone'
 const startMode = [savedState.mode, readStorage(lastModeKey, null)].find((value) => value in MODE_LABELS) || 'manual';
 if (!tracks) formatSelect.querySelector('option[value="B"]').disabled = true;
 formatSelect.value = savedState.format === 'A' || !tracks ? 'A' : 'B';
-if ([...gapSelect.options].some((option) => option.value === String(savedState.gap))) gapSelect.value = String(savedState.gap);
-if ([...speed.options].some((option) => option.value === String(savedState.speed))) speed.value = String(savedState.speed);
+// Speed and pauses belong to this device rather than to a document. Earlier players
+// kept a speed and a table gap per document; use those once if nothing else is saved.
+const timing = (() => {
+  const stored = readStorage(timingKey, null);
+  const source = stored || { speed: savedState.speed, tablePause: savedState.gap };
+  const pick = (input, value, fallback) => {
+    const number = Number(value);
+    return value !== undefined && value !== null && number >= Number(input.min) && number <= Number(input.max) ? number : fallback;
+  };
+  return {
+    speed: pick(speed, source.speed, TIMING_DEFAULTS.speed),
+    sentencePause: pick(sentencePauseInput, source.sentencePause, TIMING_DEFAULTS.sentencePause),
+    tablePause: pick(tablePauseInput, source.tablePause, TIMING_DEFAULTS.tablePause),
+    open: Boolean(stored?.open),
+  };
+})();
+const timingInputs = { speed, sentencePause: sentencePauseInput, tablePause: tablePauseInput };
+function renderTiming() {
+  speed.value = String(timing.speed);
+  sentencePauseInput.value = String(timing.sentencePause);
+  tablePauseInput.value = String(timing.tablePause);
+  const shown = {
+    speed: `${timing.speed.toFixed(2)}×`,
+    sentencePause: `${timing.sentencePause.toFixed(2)} s`,
+    tablePause: `${timing.tablePause.toFixed(1)} s`,
+  };
+  for (const [name, text] of Object.entries(shown)) document.querySelector(`#${timingInputs[name].id}-value`).textContent = text;
+  document.querySelector('#timing-summary').textContent =
+    `Speed ${shown.speed} · Pause ${shown.sentencePause} · Table ${shown.tablePause}`;
+}
+timingPanel.open = timing.open;
+renderTiming();
+// Keep the end of the page and the active passage clear of the dock, which grows
+// when the timing panel opens.
+const dock = document.querySelector('.dock');
+if (dock && 'ResizeObserver' in window) {
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--dock-height', `${dock.offsetHeight}px`);
+  }).observe(dock);
+}
 const blocksById = new Map(data.blocks.map((block) => [block.id, block]));
 const unitsByBlock = new Map();
 for (const [unitIndex, unit] of data.units.entries()) {
@@ -233,23 +284,45 @@ function currentUnit() { return data.units[navigation.index]; }
 function format() { return formatSelect.value === 'B' && tracks ? 'B' : 'A'; }
 function saveState() {
   writeStorage(storageKey, {
-    index: navigation.index, mode: navigation.mode, speed: speed.value, format: format(), gap: gapSelect.value,
+    index: navigation.index, mode: navigation.mode, format: format(),
     saved_at: new Date().toISOString(),
   });
   writeStorage(lastModeKey, navigation.mode);
 }
-// Seconds of silence after a unit in continuous mode: the reader's table gap for
-// inspection units, otherwise none.
+function isInspection(unit) {
+  return Number(unit.source?.attributes?.pause_after_seconds || 0) > 0;
+}
+// Seconds of interruptible pause after a unit in continuous mode: the reader's table
+// pause for inspection units, otherwise none.
 function inspectionPause(unit) {
-  return Number(unit.source?.attributes?.pause_after_seconds || 0) > 0 ? Number(gapSelect.value) : 0;
+  return isInspection(unit) ? timing.tablePause : 0;
+}
+// Format A: every unit ends with an interruptible pause, since its silence is a separate file.
+function pauseAfterFile(unit) {
+  const seconds = isInspection(unit) ? timing.tablePause : timing.sentencePause;
+  return seconds >= 0.03 ? seconds : 0;
+}
+function describeSeconds(seconds) {
+  const value = Number(seconds.toFixed(2));
+  return `${value} second${value === 1 ? '' : 's'}`;
 }
 // Format B position of a unit: its section track and [start, speechEnd, end] offsets.
+// Sections with a table were built with several baked table gaps; the longest leaves
+// the most silence to shorten or stretch.
 function trackFor(index) {
   const section = tracks?.sections[sectionOfUnit[index]];
   if (!section) return null;
-  const variant = section.variants[gapSelect.value] || section.variants.default;
+  const longest = Object.keys(section.variants).filter((key) => key !== 'default').sort((a, b) => Number(b) - Number(a))[0];
+  const variant = section.variants[longest] || section.variants.default;
   const [start, speechEnd, end] = variant.units[index - section.first_unit];
   return { path: variant.path, start, speechEnd, end };
+}
+// Silent files for format A pauses, shortest first.
+function gapFiles() {
+  return Object.entries(tracks?.gap_files || {})
+    .map(([seconds, path]) => ({ seconds: Number(seconds), path }))
+    .filter((file) => file.seconds > 0)
+    .sort((a, b) => a.seconds - b.seconds);
 }
 // Files the player is likely to need next, so they can be downloaded ahead.
 function upcomingPaths(index) {
@@ -260,9 +333,7 @@ function upcomingPaths(index) {
     return paths.filter(Boolean);
   }
   const paths = data.units.slice(index, index + 8).map((unit) => unit.audio_path);
-  const gapFile = tracks?.gap_files?.[gapSelect.value];
-  if (gapFile) paths.push(gapFile);
-  return paths;
+  return paths.concat(gapFiles().map((file) => file.path));
 }
 function setSource(path, role) {
   audioRole = role;
@@ -270,7 +341,70 @@ function setSource(path, role) {
     loadedPath = path;
     audio.src = media.url(path);
   }
-  audio.defaultPlaybackRate = audio.playbackRate = Number(speed.value);
+  audio.defaultPlaybackRate = timing.speed;
+  setRate(timing.speed);
+}
+function setRate(rate) {
+  if (Math.abs(audio.playbackRate - rate) < 0.001) return;
+  try { audio.playbackRate = rate; } catch (_) { /* outside this browser's range: keep the current rate */ }
+}
+// A pause is real silence, either baked into a section track or a silent file. It is
+// steered to last the reader's chosen wall-clock seconds: played slower when it would
+// end too soon, cut short when it would run long. Wall time is re-measured at every
+// check, so late timers and audio buffering correct themselves.
+// Callers steer it once they have acted on a pause that is already over.
+function beginSilence(end, kind, alreadySpent = 0) {
+  silence = { end, kind, wanted: pauseLength(kind), spent: alreadySpent, since: audio.paused ? null : performance.now() };
+}
+function pauseLength(kind) {
+  return kind === 'table' ? timing.tablePause : timing.sentencePause;
+}
+function endSilence() {
+  clearTimeout(silenceTimer);
+  silence = null;
+}
+function silenceSpent() {
+  return silence.spent + (silence.since === null ? 0 : (performance.now() - silence.since) / 1000);
+}
+function silenceOver() {
+  return silence !== null && silenceSpent() >= silence.wanted - 0.005;
+}
+function steerSilence() {
+  clearTimeout(silenceTimer);
+  if (!silence || audio.paused) return;
+  const speechRate = timing.speed;
+  const wallLeft = silence.wanted - silenceSpent();
+  if (wallLeft <= 0.005) {
+    finishSilence();
+    return;
+  }
+  const mediaLeft = Math.max(0, silence.end - audio.currentTime);
+  const settle = Math.min(SETTLE_SECONDS, mediaLeft);
+  let rate = speechRate;
+  if (mediaLeft / speechRate < wallLeft && mediaLeft > settle) {
+    rate = (mediaLeft - settle) / Math.max(wallLeft - settle / speechRate, 0.001);
+    rate = Math.min(speechRate, Math.max(MIN_RATE, rate));
+  }
+  setRate(rate);
+  const untilSettle = rate < speechRate ? (mediaLeft - settle) / rate : Infinity;
+  const wait = Math.min(wallLeft, untilSettle, 0.25);
+  silenceTimer = setTimeout(() => { checkBoundary(); steerSilence(); }, Math.max(wait * 1000, 10));
+}
+// The reader's pause has fully elapsed: move on even if silence remains.
+function finishSilence() {
+  const wasGap = audioRole === 'gap';
+  setRate(timing.speed);
+  if (wasGap) {
+    endSilence();
+    followPlayback({ type: 'advanceDue' });
+  } else {
+    checkBoundary();
+  }
+}
+function armSpeechTimer(mediaSeconds) {
+  clearTimeout(speechTimer);
+  if (audio.paused || !(audio.playbackRate > 0)) return;
+  speechTimer = setTimeout(() => checkBoundary(), Math.max((mediaSeconds / audio.playbackRate) * 1000, 5));
 }
 // A seek requested before the new source's metadata arrives is applied when it does;
 // only the latest request counts.
@@ -285,6 +419,8 @@ function seekTo(seconds) {
 }
 function loadAudio(index, natural) {
   boundaryHandled = false;
+  endSilence();
+  clearTimeout(speechTimer);
   if (format() === 'A') {
     setSource(data.units[index].audio_path, 'unit');
     seekTo(0);
@@ -294,7 +430,8 @@ function loadAudio(index, natural) {
   // When playback itself moves on within a track, keep playing from where it is.
   const continuing = natural && audioRole === 'track' && loadedPath === position.path;
   setSource(position.path, 'track');
-  if (!continuing) seekTo(position.start);
+  // A pause cut short leaves the playhead in the silence before this unit.
+  if (!continuing || audio.currentTime < position.start - TRACK_END_TOLERANCE) seekTo(position.start);
 }
 function setPlaying(playing) { play.textContent = playing ? 'Pause' : 'Play'; }
 function renderMode() {
@@ -366,14 +503,19 @@ function loadUnit(index, autoplay) {
   media.prefetch?.(upcomingPaths(index));
 }
 function startGap(seconds) {
-  status.textContent = `${displayText(currentUnit().text)} · continuing in ${seconds} seconds`;
+  if (isInspection(currentUnit())) {
+    status.textContent = `${displayText(currentUnit().text)} · continuing in ${describeSeconds(seconds)}`;
+  }
   setPlaying(true);
-  // Format B tracks already contain the silence; checkBoundary continues at its end.
+  // Format B tracks already contain the silence; checkBoundary steers it and moves on.
   if (format() === 'B') return;
-  const gapPath = tracks?.gap_files?.[String(seconds)];
-  if (gapPath) {
-    setSource(gapPath, 'gap');
+  // The shortest silent file long enough at speech speed, else the longest, stretched.
+  const files = gapFiles();
+  const file = files.find((candidate) => candidate.seconds / timing.speed >= seconds) || files[files.length - 1];
+  if (file) {
+    setSource(file.path, 'gap');
     seekTo(0);
+    beginSilence(file.seconds, isInspection(currentUnit()) ? 'table' : 'sentence');
     startPlayback();
   } else {
     // No silent file was built for this player, so fall back to a timer.
@@ -383,7 +525,9 @@ function startGap(seconds) {
 function cancelGap() {
   clearTimeout(advanceTimer);
   advanceTimer = null;
+  endSilence();
   audio.pause();
+  setRate(timing.speed);
 }
 function applyEffect(effect) {
   switch (effect.type) {
@@ -419,18 +563,40 @@ function checkBoundary(trackEnded = false) {
   const position = trackFor(navigation.index);
   if (!position || position.path !== loadedPath) return;
   const now = trackEnded ? Infinity : audio.currentTime;
+  const silenceDone = () => now >= position.end - TRACK_END_TOLERANCE || silenceOver();
   if (navigation.pendingAdvance) {
-    if (now >= position.end - TRACK_END_TOLERANCE) followPlayback({ type: 'advanceDue' });
+    // An inspection pause: the silence after the table announcement.
+    if (silenceDone()) {
+      endSilence();
+      followPlayback({ type: 'advanceDue' });
+    } else {
+      steerSilence();
+    }
     return;
   }
   if (boundaryHandled) return;
+  if (now < position.speechEnd - SPEECH_END_TOLERANCE) {
+    armSpeechTimer(position.speechEnd - SPEECH_END_TOLERANCE - now);
+    return;
+  }
   const pause = inspectionPause(currentUnit());
   const isLast = navigation.index >= data.units.length - 1;
-  const stopsAtSpeechEnd = navigation.mode !== 'continuous' || pause > 0 || isLast;
-  const boundary = stopsAtSpeechEnd ? position.speechEnd - SPEECH_END_TOLERANCE : position.end - TRACK_END_TOLERANCE;
-  if (now >= boundary) {
+  const continuous = navigation.mode === 'continuous' && !isLast;
+  // Speech has ended. Measure the pause from the end of speech, even if this check came late.
+  if (continuous && !silence) {
+    const late = Number.isFinite(now) ? Math.max(0, now - position.speechEnd) / timing.speed : 0;
+    beginSilence(position.end, pause > 0 ? 'table' : 'sentence', late);
+  }
+  if (!continuous || pause > 0) {
     boundaryHandled = true;
     followPlayback({ type: 'ended', pauseSeconds: pause });
+  } else if (silenceDone()) {
+    // An ordinary sentence in continuous mode: its pause belongs to it.
+    boundaryHandled = true;
+    endSilence();
+    followPlayback({ type: 'ended', pauseSeconds: 0 });
+  } else {
+    steerSilence();
   }
 }
 // Seconds of the current sentence already heard (Infinity once it has ended).
@@ -465,17 +631,56 @@ function reloadCurrent() {
   dispatch({ type: 'select', index: navigation.index, autoplay: !audio.paused });
 }
 formatSelect.addEventListener('change', reloadCurrent);
-gapSelect.addEventListener('change', reloadCurrent);
-speed.addEventListener('change', () => { audio.defaultPlaybackRate = audio.playbackRate = Number(speed.value); saveState(); });
+// Speed applies while dragging; a changed pause applies to the pause now playing too.
+function setTiming(name, value) {
+  const input = timingInputs[name];
+  const step = Number(input.step);
+  const snapped = Math.round(value / step) * step;
+  timing[name] = Number(Math.min(Number(input.max), Math.max(Number(input.min), snapped)).toFixed(4));
+  renderTiming();
+  writeStorage(timingKey, timing);
+  if (name === 'speed') {
+    audio.defaultPlaybackRate = timing.speed;
+    if (!silence) setRate(timing.speed);
+    updatePositionState();
+  }
+  if (silence) {
+    silence.wanted = pauseLength(silence.kind);
+    steerSilence();
+  }
+  checkBoundary();
+}
+for (const [name, input] of Object.entries(timingInputs)) {
+  input.addEventListener('input', () => setTiming(name, Number(input.value)));
+}
+document.querySelectorAll('.nudge').forEach((button) => {
+  button.addEventListener('click', () => {
+    const name = button.dataset.timing;
+    setTiming(name, timing[name] + Number(button.dataset.direction) * Number(timingInputs[name].step));
+  });
+});
+timingPanel.addEventListener('toggle', () => {
+  timing.open = timingPanel.open;
+  writeStorage(timingKey, timing);
+});
 audio.addEventListener('play', () => {
   setPlaying(true);
   if (mediaSession) mediaSession.playbackState = 'playing';
   updatePositionState();
+  if (silence && silence.since === null) silence.since = performance.now();
+  checkBoundary();
+  steerSilence();
 });
 audio.addEventListener('pause', () => {
   if (!navigation.pendingAdvance) setPlaying(false);
   if (mediaSession) mediaSession.playbackState = 'paused';
   updatePositionState();
+  clearTimeout(speechTimer);
+  if (silence && silence.since !== null) {
+    silence.spent = silenceSpent();
+    silence.since = null;
+    clearTimeout(silenceTimer);
+  }
 });
 audio.addEventListener('loadedmetadata', () => {
   if (pendingSeek !== null) {
@@ -485,11 +690,16 @@ audio.addEventListener('loadedmetadata', () => {
   updatePositionState();
 });
 for (const name of ['seeked', 'ratechange']) audio.addEventListener(name, updatePositionState);
-audio.addEventListener('timeupdate', () => checkBoundary());
+audio.addEventListener('timeupdate', () => {
+  checkBoundary();
+  steerSilence();
+});
 audio.addEventListener('ended', () => {
-  if (audioRole === 'gap') followPlayback({ type: 'advanceDue' });
-  else if (audioRole === 'track') checkBoundary(true);
-  else followPlayback({ type: 'ended', pauseSeconds: inspectionPause(currentUnit()) });
+  if (audioRole === 'gap') {
+    endSilence();
+    followPlayback({ type: 'advanceDue' });
+  } else if (audioRole === 'track') checkBoundary(true);
+  else followPlayback({ type: 'ended', pauseSeconds: pauseAfterFile(currentUnit()) });
 });
 // Refresh links (hosted) and reload the current sentence, playing only if the
 // reader expected playback.
