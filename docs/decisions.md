@@ -682,6 +682,14 @@ cost depends on the owner's Claude plan. This narrows “Host locally prepared
 documents with private cross-device resume”, which deferred import from the
 phone.
 
+Update 2026-11-18: the first source queued from the phone, arXiv 2410.03768
+(“Hidden in Plain Text”), was captured from arXiv's HTML version and published as
+`arxiv-2410-03768`: 548 of 690 units narrated, about 56 minutes, USD 0.91 of
+Polly. Claude's policy (reported USD 0.07) read all 67 expressions and skipped the
+references, the prompt appendices B.3–B.4, and the transcript appendix E. Only one
+of about fifteen figures reached the page: the paper embeds most figures as SVG
+`<object>` elements, which extraction does not yet handle.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is

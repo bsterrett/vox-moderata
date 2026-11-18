@@ -43,7 +43,7 @@ between sentences, and the pause after tables are continuous sliders
 The reader's library page takes links to new sources (arXiv, web pages, PDF
 links); `process-queue` on the owner's computer prepares, voices, and publishes
 them (2026-11-17). Not built yet: compressed audio, and running the queue
-automatically. Polly spending so far is USD 0.65 of a USD 5
+automatically. Polly spending so far is USD 1.56 of a USD 5
 allowance; the USD 50/month hosting target is a planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
