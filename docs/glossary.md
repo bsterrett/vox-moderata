@@ -106,6 +106,15 @@ should not change without a decision-log entry.
   by a bundle; it can change while the source version stays the same.
 - **Progress revision:** a server-issued version used to reject stale position
   writes from another device. It is separate from the document's versions.
+- **Processing queue:** sources the owner adds from the reader's library page,
+  waiting for the owner's computer to prepare, voice, and publish them. Each
+  **queue item** is *queued*, *processing*, *published*, *failed*, or *needs
+  approval* (its Polly estimate is above the per-document cap).
+- **Queue worker:** `dense-reader process-queue`, run on the owner's computer,
+  which claims and processes queue items.
+- **Document policy (narration policy file):** the per-document rules for which
+  sections are announced and skipped and how LaTeX is read aloud. Reviewed by hand
+  for the Hidden Messages paper; written by Claude for queued sources.
 - **Builder role:** the short-lived AWS identity assumed by local agents to
   publish artifacts, prepare speech, and request project infrastructure changes.
 - **Deployment role:** the AWS identity CloudFormation assumes to provision and

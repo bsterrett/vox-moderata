@@ -26,6 +26,10 @@ API_ROUTES = {
     "NotesPostRoute": "POST /documents/{documentId}/notes",
     "NotePatchRoute": "PATCH /documents/{documentId}/notes/{noteId}",
     "NoteDeleteRoute": "DELETE /documents/{documentId}/notes/{noteId}",
+    "QueueGetRoute": "GET /queue",
+    "QueuePostRoute": "POST /queue",
+    "QueuePatchRoute": "PATCH /queue/{itemId}",
+    "QueueDeleteRoute": "DELETE /queue/{itemId}",
 }
 RUNTIME_ROLE = "DenseReaderApiRuntimeRole"
 SCOPE = "dense-reader/read"

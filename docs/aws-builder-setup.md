@@ -172,6 +172,12 @@ only roles owned by this script and never changes their trust or other policies.
     --bindings-json dense-reader-foundation/bindings.json --apply --update-existing
   ```
 
+- **2026-11-17, processing queue.** The builder may put items in the state table
+  only when their partition key is `QUEUE` (the condition also requires the key
+  to be present), so the queue worker on the owner's computer can record its
+  progress. 34 simulations, including a refused write to a document's partition
+  and a refused delete. No other role changes.
+
 ## Verification limits
 
 Local tests cover the permission boundaries, absence of hosting calls, wrong-account

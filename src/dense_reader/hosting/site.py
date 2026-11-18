@@ -18,9 +18,24 @@ from ..player import NAVIGATION_JS, WEB_DIR, render_page
 
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                  ".js": "text/javascript; charset=utf-8"}
+# The library view: published documents and the queue of sources to prepare.
+LIBRARY_MARKUP = (
+    '<section class="library" id="library" hidden>'
+    '<h1>Library</h1>'
+    '<form class="add-source" id="add-source" novalidate>'
+    '<label for="source-url">Add a source to prepare</label>'
+    '<div class="add-row"><input id="source-url" name="url" type="url" inputmode="url" autocomplete="off" '
+    'placeholder="arXiv, web page, or PDF link"><button type="submit">Add</button></div>'
+    '<p class="add-result" id="add-result" role="status"></p></form>'
+    '<h2>Queue</h2><p class="queue-note" id="queue-note"></p><ul class="queue" id="queue-list"></ul>'
+    '<h2>Documents</h2><ul class="documents" id="document-list"></ul>'
+    '</section>'
+)
 ACCOUNT_MARKUP = (
     '<div class="account" id="account"><span id="account-status">Loading…</span>'
-    '<button id="account-button" type="button" hidden></button></div>'
+    '<span class="account-actions"><button id="library-button" type="button" hidden>Library</button>'
+    '<button id="account-button" type="button" hidden></button></span></div>'
+    + LIBRARY_MARKUP
 )
 
 

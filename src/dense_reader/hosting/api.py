@@ -13,9 +13,13 @@ Routes (all for published documents only):
   with 409 and the newer position, so the reader can choose.
 - GET, POST /documents/{documentId}/notes and PATCH, DELETE
   /documents/{documentId}/notes/{noteId}: notes anchored to sentences.
+- GET, POST /queue and PATCH, DELETE /queue/{itemId}: sources the owner asked to
+  have prepared. The owner's computer processes them (see
+  `dense_reader.processing_queue`); the reader approves, retries, or removes them.
 
 Reading state lives in one DynamoDB table: partition key `pk` = "DOC#<id>", sort
-key `sk` = "POSITION" or "NOTE#<note id>".
+key `sk` = "POSITION" or "NOTE#<note id>"; queued sources use `pk` = "QUEUE" and
+`sk` = "ITEM#<item id>".
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 DOCUMENT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 VERSION = re.compile(r"[a-f0-9]{8,64}")
@@ -37,6 +42,15 @@ NOTE_KINDS = {"feedback", "research"}
 MAX_NOTE_CHARACTERS = 10_000
 SHORT_TEXT = 64
 SENTENCE_TEXT = 4_000
+QUEUE_KEY = "QUEUE"
+MAX_URL_CHARACTERS = 2_000
+# Statuses a queued source moves through; the owner's computer sets the middle ones.
+QUEUE_ACTIVE = {"queued", "processing", "needs_approval"}
+QUEUE_REMOVABLE = {"queued", "failed", "needs_approval"}
+QUEUE_ACTIONS = {"approve": "needs_approval", "retry": "failed"}
+QUEUE_FIELDS = ("id", "url", "kind", "status", "submitted_at", "updated_at")
+QUEUE_OPTIONAL = ("message", "title", "document_id", "estimate_usd", "approved_usd")
+QUEUE_ROUTES = {"GET /queue", "POST /queue", "PATCH /queue/{itemId}", "DELETE /queue/{itemId}"}
 
 _s3_client = None
 _state_table = None
@@ -169,14 +183,124 @@ def _note_view(item: dict) -> dict:
     return {key: item[key] for key in ("id", "kind", "text", "anchor", "created_at", "updated_at")}
 
 
+def source_kind(url: str) -> str:
+    """How the owner's computer will capture a source: arXiv, a PDF link, or a web page."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host == "arxiv.org" or host.endswith(".arxiv.org"):
+        return "arxiv"
+    return "pdf" if parts.path.lower().endswith(".pdf") else "web"
+
+
+def _source_url(value) -> str:
+    text = _text(value, "url", MAX_URL_CHARACTERS).strip()
+    if any(character.isspace() for character in text):
+        raise BadRequest("url must not contain spaces")
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname or ""
+        parts.port  # noqa: B018 - raises for an invalid port
+    except ValueError as error:
+        raise BadRequest("url is not a valid web address") from error
+    if parts.scheme not in {"http", "https"} or "." not in host:
+        raise BadRequest("url must be an http or https web address")
+    if parts.username or parts.password:
+        raise BadRequest("url must not contain a user name or password")
+    return parts._replace(fragment="").geturl()
+
+
+def _queue_view(item: dict) -> dict:
+    view = {key: item[key] for key in QUEUE_FIELDS}
+    view.update({key: item[key] for key in QUEUE_OPTIONAL if item.get(key) is not None})
+    return view
+
+
+def _queue_items(table) -> list[dict]:
+    items, start = [], None
+    while True:
+        page = table.query(
+            KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
+            ExpressionAttributeValues={":pk": QUEUE_KEY, ":prefix": "ITEM#"},
+            **({"ExclusiveStartKey": start} if start else {}),
+        )
+        items.extend(page.get("Items", []))
+        start = page.get("LastEvaluatedKey")
+        if not start:
+            return items
+
+
+def _queue(route: str, event: dict, table) -> dict:
+    if route == "GET /queue":
+        items = sorted(_queue_items(table), key=lambda item: item["id"], reverse=True)
+        return _response(200, {"items": [_queue_view(item) for item in items]})
+
+    if route == "POST /queue":
+        url = _source_url(_body(event).get("url"))
+        for item in _queue_items(table):
+            if item["url"] == url and item["status"] in QUEUE_ACTIVE:
+                return _response(200, {"item": _queue_view(item), "duplicate": True})
+        now = _now()
+        item = {"id": _note_id(), "url": url, "kind": source_kind(url), "status": "queued",
+                "submitted_at": now, "updated_at": now}
+        table.put_item(Item={"pk": QUEUE_KEY, "sk": f"ITEM#{item['id']}", **item},
+                       ConditionExpression="attribute_not_exists(pk)")
+        return _response(201, {"item": item})
+
+    item_id = (event.get("pathParameters") or {}).get("itemId", "")
+    if not NOTE_ID.fullmatch(item_id):
+        return _response(404, {"error": "not found"})
+    key = {"pk": QUEUE_KEY, "sk": f"ITEM#{item_id}"}
+    item = table.get_item(Key=key).get("Item")
+    if not item:
+        return _response(404, {"error": "not found"})
+    unchanged = {"ConditionExpression": "#s = :expected", "ExpressionAttributeNames": {"#s": "status"},
+                 "ExpressionAttributeValues": {":expected": item["status"]}}
+
+    if route == "DELETE /queue/{itemId}":
+        if item["status"] not in QUEUE_REMOVABLE:
+            return _response(409, {"error": f"A source that is {item['status']} cannot be removed",
+                                   "item": _queue_view(item)})
+        try:
+            table.delete_item(Key=key, **unchanged)
+        except Exception as error:  # noqa: BLE001 - boto3 raises ClientError subclasses
+            if _conditional_failed(error):
+                return _response(409, {"error": "The source changed; reload the queue"})
+            raise
+        return _response(204)
+
+    action = _body(event).get("action")
+    if action not in QUEUE_ACTIONS:
+        raise BadRequest("action must be approve or retry")
+    if item["status"] != QUEUE_ACTIONS[action]:
+        return _response(409, {"error": f"Only a source in {QUEUE_ACTIONS[action]} can be given {action}",
+                               "item": _queue_view(item)})
+    updated = {**item, "status": "queued", "updated_at": _now(), "message": None}
+    if action == "approve":
+        updated["approved_usd"] = item.get("estimate_usd")
+    updated = {name: value for name, value in updated.items() if value is not None}
+    try:
+        table.put_item(Item=updated, **unchanged)
+    except Exception as error:  # noqa: BLE001
+        if _conditional_failed(error):
+            return _response(409, {"error": "The source changed; reload the queue"})
+        raise
+    return _response(200, {"item": _queue_view(updated)})
+
+
 def handler(event: dict, context=None, *, s3=None, table=None) -> dict:
-    s3 = s3 or _s3()
-    bucket = os.environ["CONTENT_BUCKET"]
     claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
     if not os.environ.get("OWNER_SUB") or claims.get("sub") != os.environ["OWNER_SUB"]:
         return _response(403, {"error": "forbidden"})
 
     route = event.get("routeKey")
+    if route in QUEUE_ROUTES:
+        try:
+            return _queue(route, event, table or _table())
+        except BadRequest as error:
+            return _response(400, {"error": str(error)})
+
+    s3 = s3 or _s3()
+    bucket = os.environ["CONTENT_BUCKET"]
     try:
         catalog = _read_json(s3, bucket, CATALOG_KEY)
     except s3.exceptions.NoSuchKey:

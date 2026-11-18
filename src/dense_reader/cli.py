@@ -234,6 +234,20 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--output", type=Path, help="Defaults to runs/notes/<document>-<kind>.md")
     export_parser.add_argument("--profile", default="dense-reader-builder")
 
+    queue_parser = subparsers.add_parser(
+        "process-queue", help="Prepare, voice, and publish sources queued from the reader"
+    )
+    queue_parser.add_argument("--list", action="store_true", help="Show the queue and change nothing")
+    queue_parser.add_argument("--once", action="store_true", help="Process at most one source")
+    queue_parser.add_argument("--max-document-usd", type=float, default=2.0,
+                              help="Polly cap per document; above it a source waits for approval in the reader")
+    queue_parser.add_argument("--allowance-usd", type=float, default=5.0,
+                              help="Owner-authorized Polly total across the ledger")
+    queue_parser.add_argument("--claude-model", default="sonnet", help="Model that writes narration policies")
+    queue_parser.add_argument("--runs-dir", type=Path, default=Path("runs/queue"))
+    queue_parser.add_argument("--ledger", type=Path, default=Path("runs/polly-spend-ledger.jsonl"))
+    queue_parser.add_argument("--profile", default="dense-reader-builder")
+
     player_parser = subparsers.add_parser(
         "build-player",
         help="Rebuild section tracks and player.html from a run's existing audio",
@@ -453,6 +467,30 @@ def main() -> None:
             f"this run ${manifest['estimated_cost_this_run_usd']:.4f}; "
             f"ledger ${manifest['ledger_total_usd']:.4f} of ${args.allowance_usd:.2f}"
         )
+        return
+
+    if args.command == "process-queue":
+        from .hosting.notes_export import state_table
+        from .processing_queue import Pipeline, QueueSettings, process_queue, queue_items
+
+        session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
+        table = state_table(session)
+        if args.list:
+            items = queue_items(table)
+            for item in items:
+                print(f"{item['status']:<15} {item['submitted_at'][:16]}  {item['url']}  {item.get('message', '')}")
+            print(f"{len(items)} sources in the queue")
+            return
+        settings = QueueSettings(
+            runs_dir=args.runs_dir,
+            max_document_usd=args.max_document_usd,
+            allowance_usd=args.allowance_usd,
+            ledger=args.ledger,
+            model=args.claude_model,
+        )
+        count = process_queue(table, Pipeline(session, settings), settings, worker=f"computer-{os.getpid()}",
+                              once=args.once)
+        print(f"{count} source{'s' if count != 1 else ''} processed")
         return
 
     if args.command == "export-notes":

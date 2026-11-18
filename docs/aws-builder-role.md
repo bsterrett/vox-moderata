@@ -75,6 +75,8 @@ that deployed code preserves application data or that local code obeys a budget.
 | Publish code | S3 list/location/get/put and required multipart operations | Exact site bucket and deployment `releases/` prefix |
 | Publish/unpublish library | S3 list/get/put/delete for manifests, catalog, and bundle objects | Exact private content bucket and defined prefixes; no other buckets |
 | Local speech | `polly:SynthesizeSpeech`, `polly:DescribeVoices` | `Resource: "*"`, requested region `us-west-2`; caller-enforced estimates and spending allowances |
+| Export notes and read the queue | DynamoDB `GetItem`, `Query` | Exact state table |
+| Process the queue | DynamoDB `PutItem` | Exact state table, only items whose partition key is `QUEUE` (`dynamodb:LeadingKeys`, which must be present) |
 | Refresh web assets | CloudFront invalidations/status reads | Deferred until an actual distribution ID is bound |
 | Diagnose failures | CloudWatch log stream/event reads and relevant alarm reads | Project log groups and supported alarm scopes |
 

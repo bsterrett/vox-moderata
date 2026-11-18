@@ -101,6 +101,12 @@ def identity_policies(account, ids=None):
         statement("ReadProjectAlarms", "cloudwatch:DescribeAlarms", alarm),
         # Read-only, so local tools can export the owner's notes (for example, app feedback).
         statement("ExportReadingState", ["dynamodb:GetItem", "dynamodb:Query"], table),
+        # The local queue worker records progress on sources queued from the reader,
+        # and can write nothing else in the table.
+        statement("ProcessQueuedSources", "dynamodb:PutItem", table, {
+            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["QUEUE"]},
+            "Null": {"dynamodb:LeadingKeys": "false"},
+        }),
     )
     deployment = policy(
         statement("CreateOnlyNamedProjectBuckets", "s3:CreateBucket", bucket_arns,
@@ -280,6 +286,12 @@ def simulation_cases(account, ids=None):
         (RUNTIME, "dynamodb:Scan", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, False),
         (BUILDER, "dynamodb:Query", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, True),
         (BUILDER, "dynamodb:PutItem", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state", {}, False),
+        (BUILDER, "dynamodb:PutItem", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state",
+         {"dynamodb:LeadingKeys": ["QUEUE"]}, True),
+        (BUILDER, "dynamodb:PutItem", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state",
+         {"dynamodb:LeadingKeys": ["DOC#hidden-messages"]}, False),
+        (BUILDER, "dynamodb:DeleteItem", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state",
+         {"dynamodb:LeadingKeys": ["QUEUE"]}, False),
         (RUNTIME, "sts:AssumeRole", role(BUILDER), {}, False),
     ]
 
@@ -290,7 +302,8 @@ def simulate_policies(session, account, ids, policies, directory):
     for name, action, resource, context, expected in simulation_cases(account, ids):
         result = iam.simulate_custom_policy(
             PolicyInputList=[compact(policies[name])], ActionNames=[action], ResourceArns=[resource],
-            ContextEntries=[{"ContextKeyName": k, "ContextKeyValues": [v], "ContextKeyType": "string"}
+            ContextEntries=[{"ContextKeyName": k, "ContextKeyValues": v if isinstance(v, list) else [v],
+                             "ContextKeyType": "stringList" if isinstance(v, list) else "string"}
                             for k, v in context.items()],
         )["EvaluationResults"][0]
         allowed = result["EvalDecision"] == "allowed"

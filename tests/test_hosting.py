@@ -15,6 +15,7 @@ from dense_reader.hosting.site import build_site, content_security_policy
 from dense_reader.models import Block, NarrationUnit, SourceRef, SpikeDocument
 from dense_reader.player import player_payload
 from dense_reader.section_tracks import build_section_tracks
+from fakes import FakeTable
 
 OWNER = "11111111-2222-3333-4444-555555555555"
 ACCOUNT = "123456789012"
@@ -345,48 +346,6 @@ def test_hosted_shell_signs_in_with_pkce_and_starts_the_player(tmp_path) -> None
 
 
 
-class FakeTable:
-    """The subset of a DynamoDB Table resource the API uses, with its conditions."""
-
-    def __init__(self) -> None:
-        self.items: dict[tuple[str, str], dict] = {}
-
-    @staticmethod
-    def _failed():
-        from botocore.exceptions import ClientError
-
-        return ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
-
-    def _check(self, key, condition, values):
-        current = self.items.get(key)
-        if condition == "attribute_not_exists(pk)" and current is not None:
-            raise self._failed()
-        if condition == "attribute_exists(pk)" and current is None:
-            raise self._failed()
-        if condition == "revision = :expected" and (current is None or current["revision"] != values[":expected"]):
-            raise self._failed()
-
-    def get_item(self, Key):  # noqa: N803 - boto3 names
-        item = self.items.get((Key["pk"], Key["sk"]))
-        return {"Item": json.loads(json.dumps(item))} if item else {}
-
-    def put_item(self, Item, ConditionExpression=None, ExpressionAttributeValues=None):  # noqa: N803
-        key = (Item["pk"], Item["sk"])
-        self._check(key, ConditionExpression, ExpressionAttributeValues or {})
-        self.items[key] = json.loads(json.dumps(Item))
-
-    def delete_item(self, Key, ConditionExpression=None):  # noqa: N803
-        key = (Key["pk"], Key["sk"])
-        self._check(key, ConditionExpression, {})
-        self.items.pop(key, None)
-
-    def query(self, KeyConditionExpression, ExpressionAttributeValues, ExclusiveStartKey=None):  # noqa: N803
-        assert KeyConditionExpression == "pk = :pk AND begins_with(sk, :prefix)"
-        values = ExpressionAttributeValues
-        return {"Items": [json.loads(json.dumps(item)) for (pk, sk), item in sorted(self.items.items())
-                          if pk == values[":pk"] and sk.startswith(values[":prefix"])]}
-
-
 def _state_event(route: str, *, body=None, note_id=None, document_id="paper", sub=OWNER) -> dict:
     event = _event(route, sub=sub, document_id=document_id)
     if note_id is not None:
@@ -598,3 +557,121 @@ def test_notes_export_as_markdown_by_kind() -> None:
     assert "> The encoder returns E." in markdown and "Table gap too short.\nMaybe 10 s." in markdown
     everything = render_markdown("Paper", "paper", "all", notes)
     assert "## Sentence 12 · research" in everything
+
+
+def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
+    from urllib.parse import urlparse
+
+    from dense_reader.capture import installed_browser
+
+    browser_path = installed_browser()
+    if browser_path is None:
+        pytest.skip("needs an installed Edge or Chrome")
+    from playwright.sync_api import sync_playwright
+
+    bundle, files = build_bundle(_run(tmp_path), "paper")
+    version = bundle["version"]
+    content = {f"/documents/paper/{version}/{path}": (source if isinstance(source, bytes) else source.read_bytes())
+               for path, source in files.items()}
+    site = {f"/{path.name}": path.read_bytes() for path in build_site(tmp_path / "site", CONFIG)}
+    cors = {"Access-Control-Allow-Origin": "https://reader.test"}
+    failed = {"id": "f" * 32, "url": "https://example.org/blocked", "kind": "web", "status": "failed",
+              "message": "Capture failed: the site answered 403", "submitted_at": "t", "updated_at": "t"}
+    server = {"items": [failed], "calls": []}
+
+    def handle(route, request):
+        url = urlparse(request.url)
+        origin = f"{url.scheme}://{url.netloc}"
+        if origin == "https://reader.test":
+            body = site.get("/index.html" if url.path == "/" else url.path)
+            kind = "text/html" if url.path == "/" else ("text/css" if url.path.endswith(".css") else "text/javascript")
+            return route.fulfill(status=200 if body else 404, body=body or b"", content_type=kind)
+        if url.geturl() == "https://auth.test/oauth2/token":
+            return route.fulfill(status=200, body=json.dumps({"access_token": "access", "expires_in": 3600}),
+                                 content_type="application/json", headers={"Access-Control-Allow-Origin": "*"})
+        if origin == "https://content.test":
+            return route.fulfill(status=200, body=content[url.path], headers=cors)
+        if origin != "https://api.test":
+            return route.abort()
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers={**cors, "Access-Control-Allow-Headers": "authorization, content-type",
+                                                       "Access-Control-Allow-Methods": "GET, PUT, POST, PATCH, DELETE"})
+
+        def reply(status, body=None):
+            return route.fulfill(status=status, body="" if body is None else json.dumps(body),
+                                 content_type="application/json", headers=cors)
+
+        path, method = url.path, request.method
+        server["calls"].append((method, path, request.post_data))
+        if path == "/library":
+            return reply(200, {"documents": [{"id": "paper", "title": "Paper", "version": version},
+                                             {"id": "essay", "title": "Essay", "version": version}]})
+        if path == "/queue" and method == "GET":
+            return reply(200, {"items": server["items"]})
+        if path == "/queue" and method == "POST":
+            address = json.loads(request.post_data)["url"]
+            if not address.startswith("https://"):
+                return reply(400, {"error": "url must be an http or https web address"})
+            item = {"id": "a" * 32, "url": address, "kind": "arxiv", "status": "queued", "submitted_at": "t",
+                    "updated_at": "t"}
+            server["items"].insert(0, item)
+            return reply(201, {"item": item})
+        if path == f"/queue/{failed['id']}" and method == "PATCH":
+            failed.update(status="queued")
+            failed.pop("message")
+            return reply(200, {"item": failed})
+        if path == "/documents/paper":
+            return reply(200, {"id": "paper", "title": "Paper", "version": version, "data_path": "player-data.json",
+                               "expires_in": 3600, "urls": {item["path"]: f"https://content.test/documents/paper/{version}/{item['path']}"
+                                                            for item in bundle["objects"]}})
+        if path == "/documents/paper/position":
+            return reply(200, {"position": None, "revision": 0})
+        if path == "/documents/paper/notes":
+            return reply(200, {"notes": []})
+        return reply(404, {"error": "not found"})
+
+    with sync_playwright() as playwright:
+        launched = playwright.chromium.launch(executable_path=str(browser_path), headless=True)
+        page = launched.new_page()
+        problems: list[str] = []
+        page.on("pageerror", lambda error: problems.append(str(error)))
+        page.on("console", lambda message: problems.append(message.text) if "Content Security Policy" in message.text else None)
+        page.add_init_script("localStorage.setItem('dense-reader:refresh-token', 'refresh')")
+        page.route("**/*", handle)
+
+        # With two documents and none opened on this device yet, the library shows.
+        page.goto("https://reader.test/")
+        page.wait_for_selector("#queue-list .queue-item")
+        assert page.locator("#document-list a").all_inner_texts() == ["Paper", "Essay"]
+        failed_row = page.locator('.queue-item[data-status="failed"]')
+        assert "Failed · Capture failed: the site answered 403" in failed_row.inner_text()
+        assert failed_row.locator("a.queue-source").get_attribute("rel") == "noreferrer"
+
+        # A refused address is explained; a good one is added and shown as waiting.
+        page.locator("#source-url").fill("ftp://example.org/x")
+        page.locator("#add-source button").click()
+        page.locator("#add-result", has_text="Not added").wait_for()
+        page.locator("#source-url").fill("https://arxiv.org/abs/2310.18512")
+        page.locator("#add-source button").click()
+        page.locator("#add-result", has_text="Added").wait_for()
+        page.wait_for_selector('.queue-item[data-status="queued"]')
+        assert page.locator(".queue-item").first.locator(".queue-status").inner_text() == "Waiting"
+        assert page.locator("#source-url").input_value() == ""
+
+        failed_row.locator("button", has_text="Retry").click()
+        page.locator('.queue-item[data-status="queued"]').nth(1).wait_for()
+        assert [json.loads(data) for method, path, data in server["calls"]
+                if method == "PATCH" and path == f"/queue/{failed['id']}"] == [{"action": "retry"}]
+
+        # Opening a document shows the player with a way back to the library; a bare
+        # address then reopens that document on this device.
+        page.locator("#document-list a", has_text="Paper").click()
+        page.wait_for_selector(".passage")
+        assert page.locator("#library").is_hidden()
+        assert page.locator("#library-button").is_visible()
+        page.goto("https://reader.test/")
+        page.wait_for_selector(".passage")
+        page.locator("#library-button").click()
+        page.wait_for_selector("#queue-list .queue-item")
+        assert not problems, problems
+        launched.close()

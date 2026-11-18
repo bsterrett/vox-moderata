@@ -109,7 +109,8 @@ decision log.
 Deploy the experience as an HTTPS web application that works from the same URL
 on an Android phone and a computer. The first hosted slice plays documents and
 audio prepared on the owner's computer and published to a private library;
-phone URL import and cloud processing come later. Include private sign-in and
+links queued from the phone, processed on the owner's computer, arrived on
+2026-11-17; cloud processing comes later. Include private sign-in and
 synchronized reading position in this first hosted version, as selected on
 2026-11-14. The computer need not remain running after publication.
 

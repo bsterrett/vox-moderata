@@ -40,7 +40,10 @@ Notes on sentences (marked Research or Feedback) and cross-device resume are
 deployed (2026-11-15); switching devices is not yet tried. Speed, the pause
 between sentences, and the pause after tables are continuous sliders
 (2026-11-17).
-Not built yet: compressed audio and a library of more than one document. Polly spending so far is USD 0.65 of a USD 5
+The reader's library page takes links to new sources (arXiv, web pages, PDF
+links); `process-queue` on the owner's computer prepares, voices, and publishes
+them (2026-11-17). Not built yet: compressed audio, and running the queue
+automatically. Polly spending so far is USD 0.65 of a USD 5
 allowance; the USD 50/month hosting target is a planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
@@ -161,6 +164,18 @@ uv run dense-reader synthesize-polly-run --run-dir 'runs\hidden-messages' --max-
 uv run dense-reader hosting-deploy
 uv run dense-reader publish-site
 uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document-id hidden-messages
+```
+
+`process-queue` handles sources queued from the reader's library page: it
+captures each one, has Claude (through the `claude` command, with no tools) write
+its narration policy, prepares narration, and publishes it after Polly synthesis.
+A source whose estimate is above `--max-document-usd` (default 2) waits for
+approval in the reader; `--allowance-usd` (default 5) caps the ledger total.
+`--list` shows the queue and `--once` processes a single source.
+
+```powershell
+uv run dense-reader process-queue --list
+uv run dense-reader process-queue
 ```
 
 `export-notes --document-id hidden-messages` writes the owner's feedback notes

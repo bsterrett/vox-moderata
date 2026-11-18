@@ -314,7 +314,9 @@ policies, and execution allowances remain to be recorded. No new role, hosting,
 or paid synthesis was created by the design pass.
 
 The subsequent roles-only setup decision below narrows the administrator handoff:
-initial role creation must not provision hosting resources.
+initial role creation must not provision hosting resources. (Narrowed on
+2026-11-17: the reader can queue links, which the owner's computer processes; see
+“Queue sources from the reader and process them on the owner's computer”.)
 
 ### 2026-11-14 — Create IAM roles without provisioning hosting resources
 
@@ -628,6 +630,58 @@ Consequences: no audio is regenerated or republished. The 2- and 6-second track
 variants are no longer played. Whether stretched silence behaves on the locked
 phone is untested and is added to the phone test.
 
+### 2026-11-17 — Queue sources from the reader and process them on the owner's computer
+
+The owner asked to queue new sources for processing and chose:
+
+- **Processing on the owner's computer.** The reader's library page takes a link
+  and stores it in a queue in AWS. `dense-reader process-queue`, run on the
+  computer, takes the oldest waiting source, prepares and voices it, and publishes
+  it. Nothing runs while the computer is off.
+- **Sources:** arXiv links (the HTML version when arXiv has one, else the PDF),
+  other web pages, and PDF links. PDF uploads from the phone are not included.
+- **Spending:** automatic under a cap. A source whose Polly estimate is above the
+  per-document cap (USD 2 by default) waits for the owner's approval in the
+  reader; approval raises the cap to that estimate. Every run stays within the
+  owner's Polly allowance in the spend ledger (USD 5 so far); a source that would
+  pass it fails with a message until the allowance is raised.
+- **No review step:** a processed document appears in the library at once.
+  Skipped sections and AI-written readings are labelled as before, and Feedback
+  notes report problems.
+- **Narration policy by Claude.** The policy that was written in a working
+  session for the Hidden Messages paper (sections to skip, readings for LaTeX) is
+  now written for each queued source by Claude Sonnet, through the Claude Code
+  command line with no tools and a fixed answer schema. It sees only the
+  document's headings and expressions. Readings containing LaTeX and skips naming
+  unknown headings are discarded; missing readings are requested once more.
+  Policies are saved with the run but not reviewed by a person.
+
+Queue items live in the reading-state table under the partition `QUEUE`. The
+reader can add, list, remove, approve, and retry them through four new API
+routes. Each source moves through *queued*, *processing*, and then *published*,
+*failed*, or *needs approval*; the computer records each step's progress, so the
+reader shows it.
+
+Reasons: the owner's answers; and the computer already has the capture tools
+(including a browser and PDF conversion), the Polly spend ledger, and the
+publishing role, so no cloud workers, containers, or stored API keys are needed.
+A trial on the Hidden Messages source took 10 seconds and reported USD 0.05 of
+Claude use. Claude wrote all 33 readings and skipped the same material as the
+reviewed policy, grouping appendices D–G under one announcement.
+
+Alternatives considered: processing fully in AWS (needs a Claude API key in AWS,
+a worker able to run a browser and PDF conversion, and more roles); asking before
+every document; holding documents for review; PDF uploads.
+
+Consequences: the builder role gains `PutItem` on the state table, limited to the
+`QUEUE` partition, applied by rerunning the foundation script; the foundation's
+cross-origin settings already allow the methods. Running the queue automatically
+(for example, as a Windows scheduled task) is a later step that needs the owner's
+agreement; until then the owner or an agent runs the command. Claude's reported
+cost depends on the owner's Claude plan. This narrows “Host locally prepared
+documents with private cross-device resume”, which deferred import from the
+phone.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -641,7 +695,8 @@ phone is untested and is added to the phone test.
 - Hosted implementation choices, remaining generated-ID policy bindings, and
   end-to-end deployment validation (initial role policies are installed)
 - Per-run deployment/speech allowances and per-document speech ceiling within
-  the initial USD 50/month planning target
+  the initial USD 50/month planning target (the queue defaults to USD 2 per
+  document within the USD 5 Polly allowance, 2026-11-17)
 - Storage and synchronization mechanisms, including conflict handling
   (settled provisionally for one reader on 2026-11-15)
 - Whether quotations normally use subtle semantic/prosody cues or explicit
@@ -654,6 +709,7 @@ phone is untested and is added to the phone test.
   (a continuous setting since 2026-11-17, default 6 seconds; the preferred
   length is not yet known) and what the announcement says
 - Which AI model produces narration aids, when it runs, and how its output is
-  reviewed (settled for the Hidden Messages spike only)
+  reviewed (settled for the Hidden Messages spike; queued documents use Claude
+  Sonnet without review, provisionally, since 2026-11-17)
 - Whether blocks and prepared narration share one disposition field (see
   [`glossary.md`](glossary.md))

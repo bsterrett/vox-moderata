@@ -22,7 +22,9 @@ def values(value):
 
 
 def locally_allowed(document, action, resource, context):
-    """Small evaluator for this generator's Allow/StringEquals/StringLike subset.
+    """Small evaluator for this generator's Allow/StringEquals/StringLike subset, plus
+    ForAllValues:StringEquals and Null as AWS defines them (ForAllValues is true for a
+    missing key, which is why the generator pairs it with Null).
 
     This is a regression check, not a replacement for AWS's policy simulator.
     """
@@ -34,10 +36,16 @@ def locally_allowed(document, action, resource, context):
             continue
         matches = True
         for operator, conditions in item.get("Condition", {}).items():
-            assert operator in ("StringEquals", "StringLike")
+            assert operator in ("StringEquals", "StringLike", "ForAllValues:StringEquals", "Null")
             for key, expected in conditions.items():
                 actual = context.get(key)
                 options = values(expected)
+                if operator == "Null":
+                    matches &= (actual is None) == (expected == "true")
+                    continue
+                if operator == "ForAllValues:StringEquals":
+                    matches &= all(value in options for value in values(actual or []))
+                    continue
                 matches &= actual is not None and any(
                     actual == option if operator == "StringEquals" else fnmatch.fnmatchcase(actual, option)
                     for option in options

@@ -7,6 +7,9 @@
   const KEEP_DOWNLOADS = 10;
   const accountStatus = document.querySelector('#account-status');
   const accountButton = document.querySelector('#account-button');
+  const libraryButton = document.querySelector('#library-button');
+  const LAST_DOCUMENT_KEY = 'dense-reader:last-document';
+  const QUEUE_REFRESH_MS = 15000;
   let accessToken = null;
   let accessExpiresAt = 0;
 
@@ -217,15 +220,171 @@
     };
   }
 
+  function readLastDocument() {
+    try { return localStorage.getItem(LAST_DOCUMENT_KEY); } catch (_) { return null; }
+  }
+  function writeLastDocument(id) {
+    try { localStorage.setItem(LAST_DOCUMENT_KEY, id); } catch (_) {}
+  }
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function documentLink(id, text) {
+    const link = element('a', '', text);
+    link.href = `#doc=${encodeURIComponent(id)}`;
+    return link;
+  }
+  function webAddress(url) {
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // The page shows one document or the library; choosing another reloads the page,
+  // since the player is built once per page.
+  window.addEventListener('hashchange', () => location.reload());
+
+  // The queue of sources the owner's computer prepares (decision “Queue sources from
+  // the reader and process them on the owner's computer”).
+  const STATUS_LABELS = {
+    queued: 'Waiting', processing: 'Processing', published: 'Ready', failed: 'Failed',
+    needs_approval: 'Needs approval',
+  };
+  let queueTimer = null;
+  async function queueAction(item, method, body) {
+    const response = await call(`/queue/${encodeURIComponent(item.id)}`, { method, body, allow: [404, 409] });
+    if (response.status === 409) {
+      const answer = await response.json();
+      document.querySelector('#queue-note').textContent = answer.error || 'The queue changed.';
+    }
+    await refreshQueue();
+  }
+  function actionButton(label, onClick) {
+    const button = element('button', '', label);
+    button.type = 'button';
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      onClick().catch((error) => {
+        document.querySelector('#queue-note').textContent = `Something went wrong: ${error.message}`;
+        button.disabled = false;
+      });
+    });
+    return button;
+  }
+  function renderQueue(items) {
+    const list = document.querySelector('#queue-list');
+    const note = document.querySelector('#queue-note');
+    note.textContent = items.length ? '' :
+      'Nothing in the queue. Sources you add are prepared on your computer the next time it processes the queue.';
+    list.replaceChildren(...items.map((item) => {
+      const row = element('li', 'queue-item');
+      row.dataset.status = item.status;
+      row.append(element('div', 'queue-title', item.title || item.url));
+      const label = STATUS_LABELS[item.status] || item.status;
+      row.append(element('div', 'queue-status', item.message ? `${label} · ${item.message}` : label));
+      const actions = element('div', 'queue-actions');
+      if (item.status === 'published' && item.document_id) actions.append(documentLink(item.document_id, 'Open'));
+      if (item.status === 'needs_approval') {
+        actions.append(actionButton('Approve', () => queueAction(item, 'PATCH', { action: 'approve' })));
+      }
+      if (item.status === 'failed') actions.append(actionButton('Retry', () => queueAction(item, 'PATCH', { action: 'retry' })));
+      if (['queued', 'failed', 'needs_approval'].includes(item.status)) {
+        actions.append(actionButton('Remove', () => queueAction(item, 'DELETE')));
+      }
+      const address = webAddress(item.url);
+      if (address) {
+        const source = element('a', 'queue-source', 'Original');
+        source.href = address;
+        source.target = '_blank';
+        source.rel = 'noreferrer';
+        actions.append(source);
+      }
+      row.append(actions);
+      return row;
+    }));
+  }
+  async function refreshQueue() {
+    clearTimeout(queueTimer);
+    const { items } = await api('/queue');
+    renderQueue(items);
+    // Keep watching while the computer has work to do.
+    if (items.some((item) => item.status === 'queued' || item.status === 'processing')) {
+      queueTimer = setTimeout(() => refreshQueue().catch(() => {}), QUEUE_REFRESH_MS);
+    }
+  }
+  async function addSource(event) {
+    event.preventDefault();
+    const input = document.querySelector('#source-url');
+    const result = document.querySelector('#add-result');
+    const button = event.currentTarget.querySelector('button');
+    const url = input.value.trim();
+    if (!url) {
+      result.textContent = 'Paste a link first.';
+      return;
+    }
+    button.disabled = true;
+    result.textContent = 'Adding…';
+    try {
+      const response = await call('/queue', { method: 'POST', body: { url }, allow: [400] });
+      const answer = await response.json();
+      if (response.status === 400) {
+        result.textContent = `Not added: ${answer.error}`;
+        return;
+      }
+      input.value = '';
+      result.textContent = answer.duplicate ? 'That link is already in the queue.' :
+        'Added. Your computer will prepare it the next time it processes the queue.';
+      await refreshQueue();
+    } catch (error) {
+      result.textContent = `Not added: ${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  }
+  async function showLibrary(library) {
+    show('Signed in', 'Sign out', signOut);
+    document.querySelector('#library').hidden = false;
+    const list = document.querySelector('#document-list');
+    list.replaceChildren(...(library.documents.length
+      ? library.documents.map((entry) => {
+        const row = element('li');
+        row.append(documentLink(entry.id, entry.title));
+        return row;
+      })
+      : [element('li', 'empty', 'Nothing is published yet.')]));
+    document.querySelector('#add-source').addEventListener('submit', addSource);
+    await refreshQueue();
+  }
+
   async function openLibrary() {
     show('Loading your library…');
     const library = await api('/library');
-    if (!library.documents.length) {
-      show('No documents are published yet.', 'Sign out', signOut);
+    const view = location.hash.slice(1);
+    const wanted = new URLSearchParams(view).get('doc');
+    const published = new Set(library.documents.map((item) => item.id));
+    // An address naming a document opens it; a bare address reopens this device's
+    // last document (or the only one); anything else shows the library.
+    let chosen = null;
+    if (wanted && published.has(wanted)) chosen = wanted;
+    else if (!view) {
+      const last = readLastDocument();
+      if (last && published.has(last)) chosen = last;
+      else if (library.documents.length === 1) chosen = library.documents[0].id;
+    }
+    if (!chosen) {
+      await showLibrary(library);
       return;
     }
-    const wanted = new URLSearchParams(location.hash.slice(1)).get('doc');
-    const entry = library.documents.find((item) => item.id === wanted) || library.documents[0];
+    const entry = library.documents.find((item) => item.id === chosen);
+    writeLastDocument(entry.id);
+    libraryButton.hidden = false;
+    libraryButton.onclick = () => { location.hash = 'library'; };
     show(`Loading ${entry.title}…`);
     const details = await api(`/documents/${encodeURIComponent(entry.id)}`);
     const [response, saved] = await Promise.all([

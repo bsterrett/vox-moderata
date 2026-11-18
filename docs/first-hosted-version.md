@@ -14,8 +14,8 @@ planning and alert target; cost varies with usage.
 Status (2026-11-15): the reader is deployed and the Hidden Messages paper is
 published; the owner's first phone listen went well. Notes and cross-device
 resume are deployed, in a DynamoDB table named `dense-reader-dev-state` (decision
-“Keep reading position and notes in DynamoDB”). Not built yet: the library
-beyond one document. The first milestone deviates from this design in three recorded ways: it
+“Keep reading position and notes in DynamoDB”). Since 2026-11-17 the reader has
+a library page and a processing queue (see “Processing queue” below). The first milestone deviates from this design in three recorded ways: it
 reuses the spike player's plain JavaScript with a hand-written PKCE sign-in
 instead of TypeScript and a maintained OpenID Connect client; it keeps the
 refresh token in browser storage; and the administrator created the resources
@@ -36,7 +36,8 @@ with AWS-generated IDs in a separate foundation stack.
 
 No phone URL import, cloud extraction, cloud speech generation, new-user sign-up,
 sharing, notes, offline downloads, custom domain, or native app is required in
-this version. Labelled AI narration aids remain permitted product work, but the
+this version. (Notes arrived on 2026-11-15, and links queued from the phone on
+2026-11-17, processed on the owner's computer.) Labelled AI narration aids remain permitted product work, but the
 first hosting role does not need an LLM provider grant.
 
 ## Recommended architecture
@@ -71,10 +72,34 @@ flowchart TD
     URLs --> Reader
 ```
 
-There is no ECR, container build, queue, cloud parser, or always-on server. The
+There is no ECR, container build, cloud parser, or always-on server. (A queue of
+sources, stored in the state table and processed on the owner's computer, was
+added on 2026-11-17.) The
 current Windows-specific browser capture and SAPI fallback can remain local.
 Only Polly-generated or other explicitly supported portable audio is published;
 the hosted application does not depend on Windows voices.
+
+## Processing queue
+
+Added on 2026-11-17 (decision “Queue sources from the reader and process them on
+the owner's computer”).
+
+- **Reader:** the library page lists published documents and the queue, and takes
+  a link (arXiv, a web page, or a PDF). A bare address reopens the document last
+  opened on that device, or the only document; otherwise it shows the library.
+  The Library button returns there.
+- **API:** `GET` and `POST /queue`, and `PATCH` (approve or retry) and `DELETE
+  /queue/{itemId}`. Items live in the state table under `pk = "QUEUE"`, `sk =
+  "ITEM#<id>"`. Only http and https addresses without credentials are accepted,
+  and a link already waiting is not added twice.
+- **Worker:** `dense-reader process-queue` on the owner's computer claims the
+  oldest waiting item with a conditional write (a claim older than two hours can
+  be taken over), then captures, has Claude write the narration policy, prepares
+  narration, checks the Polly estimate against the per-document cap and the
+  allowance, synthesizes, builds section tracks, and publishes. Working files stay
+  in `runs/queue/<item id>/`.
+- **Permissions:** the builder role may put items only in the `QUEUE` partition;
+  the runtime role already reads and writes the table.
 
 ## Private access
 
