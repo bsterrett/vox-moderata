@@ -814,6 +814,11 @@ It records a digest of the verified legacy partition in the queue partition,
 where the builder already has write access. Later deployments use that receipt
 so deleting a migrated note is permanent. The originals remain for rollback.
 
+Deployment on 2026-11-18 passed the migration check and updated the API in
+place with one invited account configured. After CloudFront refreshed, all six
+site files matched the build from commit `5f21344`. A fresh browser reached
+the Cognito sign-in form, and unsigned library and queue requests returned 401.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is

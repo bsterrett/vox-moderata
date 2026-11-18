@@ -43,10 +43,10 @@ between sentences, and the pause after tables are continuous sliders
 (2026-11-17).
 The reader's library page takes links to new sources (arXiv, web pages, PDF
 links); `process-queue` on the owner's computer prepares, voices, and publishes
-them (2026-11-17). Invited readers (one friend so far) get their own library,
-positions, notes, and spending limits; the code is ready, and the administrator
-steps in [docs/invite-a-reader.md](docs/invite-a-reader.md) put it live
-(2026-11-18). Not built yet: compressed audio, and running the queue
+them (2026-11-17). The invited-reader API and site are live as of 2026-11-18,
+with one invited account configured. Each reader has their own library, positions,
+notes, and spending limits. The [invitation guide](docs/invite-a-reader.md)
+covers adding a reader. Not built yet: compressed audio, and running the queue
 automatically. Polly spending so far is USD 1.56 of a USD 10
 allowance; the USD 50/month hosting target is a planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
