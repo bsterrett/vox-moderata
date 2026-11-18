@@ -176,7 +176,9 @@ only roles owned by this script and never changes their trust or other policies.
   only when their partition key is `QUEUE` (the condition also requires the key
   to be present), so the queue worker on the owner's computer can record its
   progress. 34 simulations, including a refused write to a document's partition
-  and a refused delete. No other role changes.
+  and a refused delete. No other role changes. Applied by the owner the same day;
+  a live check showed a write to the `QUEUE` partition reaching DynamoDB's
+  condition check and one to a document's partition refused, with nothing stored.
 
 ## Verification limits
 
