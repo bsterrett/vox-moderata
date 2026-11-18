@@ -178,6 +178,58 @@ def test_api_package_is_reproducible() -> None:
     assert re.fullmatch(r"releases/api-[0-9a-f]{16}\.zip", first[0])
 
 
+class FakeDeploySession:
+    """A stack that may not exist yet, a code bucket, and every change set's CodeKey."""
+
+    def __init__(self, outputs: dict | None) -> None:
+        self.outputs = outputs
+        self.uploads: list[str] = []
+        self.change_sets: list[str] = []
+
+    def client(self, service, region_name=None):
+        return self
+
+    def describe_stacks(self, StackName):  # noqa: N803 - boto3 names
+        from botocore.exceptions import ClientError
+
+        if self.outputs is None:
+            raise ClientError({"Error": {"Code": "ValidationError", "Message": f"Stack with id {StackName} does not exist"}},
+                              "DescribeStacks")
+        return {"Stacks": [{"Outputs": [{"OutputKey": key, "OutputValue": value} for key, value in self.outputs.items()]}]}
+
+    def put_object(self, Bucket, Key, Body, ContentType):  # noqa: N803
+        assert self.outputs is not None and Bucket == self.outputs["DeployBucket"]
+        self.uploads.append(Key)
+
+
+def test_deploys_keep_the_api_up_once_the_stack_exists(monkeypatch) -> None:
+    pytest.importorskip("botocore")
+    from dense_reader.hosting import deploy
+
+    def deploy_stack(session, settings, *, code_key="", log=print):
+        session.change_sets.append(code_key)
+        session.outputs = {**(session.outputs or {}), "DeployBucket": "deploy-bucket"}
+        return session.outputs
+
+    monkeypatch.setattr(deploy, "deploy_stack", deploy_stack)
+    key = api_package()[0]
+
+    # A new stack needs its code bucket before the API function can be created.
+    new = FakeDeploySession(None)
+    deploy.deploy(new, {}, log=lambda line: None)
+    assert new.change_sets == ["", key] and new.uploads == [key]
+
+    # Later deploys never run a change set without CodeKey, which would remove the API.
+    existing = FakeDeploySession({"DeployBucket": "deploy-bucket", "ContentBucket": "content-bucket"})
+    deploy.deploy(existing, {}, log=lambda line: None)
+    assert existing.change_sets == [key] and existing.uploads == [key]
+
+    # A first creation that stopped before making the bucket starts over at step 1.
+    unfinished = FakeDeploySession({})
+    deploy.deploy(unfinished, {}, log=lambda line: None)
+    assert unfinished.change_sets == ["", key]
+
+
 def _silent_wav(path: Path, seconds: float = 0.3) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as audio:

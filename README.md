@@ -196,10 +196,11 @@ reader, labelled by reader, as Markdown into the ignored `runs/notes/`.
 Invited readers are added in an administrator session; see
 [docs/invite-a-reader.md](docs/invite-a-reader.md).
 
-`hosting-deploy` creates or updates the `dense-reader-dev` stack in two steps
-(storage and sign-in client, then the API function and routes) through change
-sets run by the deployment role. Document bundles are immutable; the library
-catalog changes last.
+`hosting-deploy` creates or updates the `dense-reader-dev` stack through change
+sets run by the deployment role. Creating the stack takes two steps (storage and
+sign-in client, then the API function and routes); updates upload the API code
+first and take one step, so the reader keeps working during a deploy. Document
+bundles are immutable; the library catalog changes last.
 
 ### Rebuild after code changes
 

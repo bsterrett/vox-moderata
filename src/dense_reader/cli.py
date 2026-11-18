@@ -576,10 +576,9 @@ def main() -> None:
         from .hosting.bundle import build_bundle, publish_bundle
         from .hosting.deploy import (
             check_reading_state_copied,
-            deploy_stack,
+            deploy,
             load_settings,
             stack_outputs,
-            upload_api_code,
         )
         from .hosting.site import build_site, publish_site, site_config
 
@@ -588,11 +587,7 @@ def main() -> None:
         if args.command == "hosting-deploy":
             if not args.allow_uncopied_state:
                 check_reading_state_copied(session, settings)
-            print("Step 1: buckets, log group, and sign-in client", flush=True)
-            outputs = deploy_stack(session, settings)
-            code_key = upload_api_code(session, outputs["DeployBucket"])
-            print(f"Step 2: API function and routes ({code_key})", flush=True)
-            outputs = deploy_stack(session, settings, code_key=code_key)
+            outputs = deploy(session, settings, log=lambda line: print(line, flush=True))
             print(json.dumps(outputs, indent=2))
             return
         outputs = stack_outputs(session.client("cloudformation"))

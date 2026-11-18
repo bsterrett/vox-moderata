@@ -195,3 +195,32 @@ def upload_api_code(session, deploy_bucket: str) -> str:
     key, data = api_package()
     session.client("s3").put_object(Bucket=deploy_bucket, Key=key, Body=data, ContentType="application/zip")
     return key
+
+
+def existing_deploy_bucket(cloudformation) -> str | None:
+    """The stack's code bucket, or None while the stack does not exist or never finished creating it."""
+    from botocore.exceptions import ClientError
+
+    try:
+        return stack_outputs(cloudformation).get("DeployBucket")
+    except ClientError as error:
+        if "does not exist" not in str(error):
+            raise
+        return None
+
+
+def deploy(session, settings: dict, *, log=print) -> dict:
+    """Deploy the stack and the API code without taking a working API down.
+
+    A change set without `CodeKey` removes the API function and routes, so it is
+    used only to create the stack, when the code package has nowhere to go yet.
+    Once the code bucket exists, the package goes up first and one change set
+    updates everything; an unchanged deploy changes nothing.
+    """
+    bucket = existing_deploy_bucket(session.client("cloudformation", region_name=REGION))
+    if bucket is None:
+        log("New stack, step 1: buckets, log group, and sign-in client")
+        bucket = deploy_stack(session, settings, log=log)["DeployBucket"]
+    code_key = upload_api_code(session, bucket)
+    log(f"Stack, API function, and routes ({code_key})")
+    return deploy_stack(session, settings, code_key=code_key, log=log)

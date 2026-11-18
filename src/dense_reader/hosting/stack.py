@@ -6,8 +6,10 @@ distribution, HTTP API, and Cognito user pool) come from the administrator's
 foundation stack and are passed in as parameters; this stack adds the private
 buckets, the API function and routes, and the owner's web sign-in client.
 
-Deployment happens in two steps: first without `CodeKey` (buckets and log group
-only, so the code package has somewhere to go), then with it.
+Without `CodeKey` the stack has no API function or routes. A new stack is
+therefore created in two steps: first without `CodeKey` (buckets and log group
+only, so the code package has somewhere to go), then with it. Updates to an
+existing stack always pass `CodeKey`, so the API stays up (`deploy.deploy`).
 """
 
 from __future__ import annotations
