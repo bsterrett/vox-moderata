@@ -179,9 +179,10 @@ for (const [blockIndex, block] of data.blocks.entries()) {
     const details = document.createElement('details');
     details.className = 'reference';
     const summary = document.createElement('summary');
+    const labels = { note: 'Note', conversion_leftover: 'Conversion leftover, not read' };
     const label = attrs.reference_kind === 'footnote'
       ? `Footnote ${attrs.reference_label || ''}`.trim()
-      : attrs.reference_kind === 'note' ? 'Note' : 'Reference material';
+      : labels[attrs.reference_kind] || 'Reference material';
     summary.textContent = attrs.reference_continuation ? `${label} (continued)` : label;
     const content = document.createElement('p');
     content.textContent = block.text;

@@ -696,6 +696,29 @@ only in `<img>` elements. The paper was re-extracted from its saved capture and
 republished with all 20 figures; its 548 sentences were unchanged, so no speech
 was regenerated.
 
+### 2026-11-18 — Keep LaTeX conversion leftovers on screen but unread
+
+The first queued paper began by reading “listing[Listing][List of Listings]”
+aloud: arXiv's LaTeX-to-HTML converter could not run `\DeclareCaptionType`, marked
+the command as an error, and left its arguments as a paragraph. The owner asked for
+such leftovers to be filtered out of narration.
+
+Narration preparation now treats a paragraph, heading, or list item that is only
+an optional bare word followed by bracketed groups (at most 200 characters) as a
+conversion leftover. It stays on screen, collapsed as “Conversion leftover, not
+read”, and is not narrated; the preparation report counts them.
+
+Reasons: the text is a converter artifact, not content, but the source-fidelity
+principle asks that omitted material stay visible rather than be dropped.
+
+Alternatives considered: removing the converter's error elements and their
+arguments during extraction (silent, and the arguments are not marked in the
+page); leaving them to each document's policy (Claude never sees paragraph text).
+
+Consequences: a paragraph that is genuinely only such a token, like “[1]”, is
+also left unread; it remains visible. Inline leftovers inside a sentence are not
+handled; none have been seen yet.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is

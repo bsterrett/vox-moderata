@@ -80,3 +80,21 @@ def test_policy_headings_must_match_exactly_once() -> None:
 
 def test_latex_fragments() -> None:
     assert latex_fragments(r"a \(x\) b \[y+1\] c") == [r"\(x\)", r"\[y+1\]"]
+
+
+def test_conversion_leftovers_stay_on_screen_but_are_not_read() -> None:
+    document = _document()
+    source = lambda: SourceRef(source_kind="html", source_url="https://example.test", locator="/p")  # noqa: E731
+    leftover = Block(id="block-x", order=99, kind="paragraph", text="listing[Listing][List of Listings]", source=source())
+    ordinary = Block(id="block-y", order=100, kind="paragraph", text="See [1] for details.", source=source())
+    document.blocks[1:1] = [leftover, ordinary]
+    for block in (leftover, ordinary):
+        document.narration_units.insert(1, NarrationUnit(id=f"unit-{block.id}", order=0, kind="sentence", text=block.text,
+                                                         spoken_text=block.text, block_id=block.id, source=source()))
+    prepared, report = prepare_document(document, document_policy=POLICY)
+    spoken = [unit.spoken_text for unit in prepared.narration_units]
+    assert "listing[Listing][List of Listings]" not in spoken and "See [1] for details." in spoken
+    kept = next(block for block in prepared.blocks if block.id == "block-x")
+    assert kept.text == "listing[Listing][List of Listings]"  # still shown
+    assert kept.source.attributes["reference_kind"] == "conversion_leftover"
+    assert report["conversion_leftovers"] == 1

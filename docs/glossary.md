@@ -87,6 +87,9 @@ should not change without a decision-log entry.
   `narration_disposition` (`on_demand`, `inspect`), and prepared narration uses
   `disposition` (`speak`, `inspect`). Merging them into one field is an open
   item in the decision log.
+- **Conversion leftover:** text a LaTeX-to-HTML converter left behind when it could
+  not run a command, such as “listing[Listing][List of Listings]”. Shown collapsed,
+  never narrated.
 - **Quiet references:** citations and footnotes are not spoken but stay available
   from the source (decision 2026-11-14).
 - **Narration aid:** labelled AI-generated material, such as a table description,

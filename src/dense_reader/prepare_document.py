@@ -29,6 +29,13 @@ from .narration import NarrationPolicy, prepare_unit
 SCHEMA = "dense-reader-prepared-spike-v1"
 LATEX_FRAGMENT = re.compile(r"\\\((.+?)\\\)|\\\[(.+?)\\\]", re.DOTALL)
 LEFTOVER_NOTATION = re.compile(r"\\[()\[\]]|\\[A-Za-z]+")
+# What a LaTeX-to-HTML converter leaves when it cannot run a command: the command's
+# name is dropped and its arguments remain as a paragraph, such as
+# "listing[Listing][List of Listings]" from \DeclareCaptionType. A block that is
+# only an optional bare word followed by bracketed groups is kept on screen, unread.
+CONVERSION_LEFTOVER = re.compile(r"(?:[A-Za-z@]+\*?)?(?:\[[^\[\]]*\]|\{[^{}]*\})+")
+LEFTOVER_KINDS = {"paragraph", "heading", "list_item"}
+LEFTOVER_MAX_CHARACTERS = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +109,15 @@ def prepare_document(
             block.source.attributes["narration_disposition"] = "on_demand"
             block.source.attributes.setdefault("reference_kind", "note")
 
+    leftovers = 0
+    for block in blocks:
+        text = block.text.strip()
+        if (block.kind in LEFTOVER_KINDS and len(text) <= LEFTOVER_MAX_CHARACTERS
+                and "narration_disposition" not in block.source.attributes and CONVERSION_LEFTOVER.fullmatch(text)):
+            block.source.attributes["narration_disposition"] = "on_demand"
+            block.source.attributes["reference_kind"] = "conversion_leftover"
+            leftovers += 1
+
     used_readings: set[str] = set()
     transformation_count = 0
     kept = []
@@ -165,6 +181,7 @@ def prepare_document(
             {"heading": blocks[block_index[block_id]].text, "announcement": text} for block_id, text in announcements.items()
         ],
         "on_demand_blocks": sum(block.source.attributes.get("narration_disposition") == "on_demand" for block in blocks),
+        "conversion_leftovers": leftovers,
         "inspect_units": sum(unit.source.attributes.get("narration_disposition") == "inspect" for unit in kept),
         "ai_readings_used": len(used_readings),
         "ai_readings_unused": sorted(set(document_policy.readings) - used_readings),
