@@ -210,7 +210,8 @@ audible quotation style remains open.
 - The owner plus a few invited readers, English-speaking, eyes-free first; see
   Audience and scope.
 - Public webpages and PDF-form papers are the initial inputs; arXiv will be a
-  common source. Authenticated pages and scanned PDFs are not initial promises.
+  common source. Queued pages that require browser rendering need manual review
+  on the owner’s computer. Authenticated pages and scanned PDFs are not initial promises.
 - Labelled AI-generated aids, such as table descriptions, notation renderings, and
   decisions about skipping markup, are permitted under the source-fidelity rule.
 - The first hosted slice publishes audio prepared on the computer. Whether a

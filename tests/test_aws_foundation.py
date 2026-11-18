@@ -67,15 +67,19 @@ class FakeStateTable:
     def __init__(self, items) -> None:
         self.items = {(item["pk"], item["sk"]): item for item in items}
 
-    def scan(self, FilterExpression, ExclusiveStartKey=None):  # noqa: N803 - boto3 names
+    def scan(self, FilterExpression, ExclusiveStartKey=None, ConsistentRead=False):  # noqa: N803 - boto3 names
         return {"Items": [dict(item) for (pk, _), item in sorted(self.items.items()) if pk.startswith("DOC#")]}
 
-    def put_item(self, Item, ConditionExpression):  # noqa: N803
+    def get_item(self, Key, ConsistentRead=False):
+        return {"Item": self.items.get((Key["pk"], Key["sk"]))}
+
+    def put_item(self, Item, ConditionExpression, ExpressionAttributeNames=None, ExpressionAttributeValues=None):  # noqa: N803
         from botocore.exceptions import ClientError
 
-        assert ConditionExpression == "attribute_not_exists(pk)"
         key = (Item["pk"], Item["sk"])
-        if key in self.items:
+        value = (ExpressionAttributeValues or {}).get(":old")
+        field = (ExpressionAttributeNames or {}).get("#v")
+        if key in self.items and (value is None or self.items[key].get(field, value) >= value):
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
         self.items[key] = Item
 
@@ -99,6 +103,12 @@ def test_reading_state_is_copied_once_and_the_originals_kept(capsys) -> None:
     assert table.items[(f"USER#{OWNER_SUB}#DOC#paper", "POSITION")]["revision"] == 8
     assert table.items[(f"USER#{OWNER_SUB}#DOC#paper", "NOTE#01")]["text"] == "Old note"
     assert ("DOC#paper", "POSITION") in table.items and ("DOC#paper", "NOTE#01") in table.items
+    # A completed cutover preserves a later deliberate deletion on admin reruns, too.
+    receipt = {"pk": "QUEUE", "sk": f"MIGRATION#{OWNER_SUB}#DOC#paper", "digest": "verified"}
+    table.items[receipt["pk"], receipt["sk"]] = receipt
+    del table.items[f"USER#{OWNER_SUB}#DOC#paper", "NOTE#01"]
+    migrate.main(["--owner-sub", OWNER_SUB, "--apply"], table=table)
+    assert (f"USER#{OWNER_SUB}#DOC#paper", "NOTE#01") not in table.items
     with pytest.raises(SystemExit):
         migrate.main(["--owner-sub", "not-a-sub"], table=table)
 

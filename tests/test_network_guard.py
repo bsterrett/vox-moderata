@@ -1,11 +1,10 @@
 import socket
-import urllib.request
 
 import httpx
 import pytest
 
 from dense_reader import capture, network_guard
-from dense_reader.network_guard import BlockedAddress, check_public, guard, public_only
+from dense_reader.network_guard import BlockedAddress, public_addresses, public_only
 
 ADDRESSES = {
     "example.org": ["93.184.215.14"],
@@ -28,25 +27,17 @@ def fake_dns(monkeypatch):
 
 
 def test_only_hosts_on_the_public_internet_pass() -> None:
-    check_public("https://example.org/paper.pdf")
+    public_addresses(httpx.URL("https://example.org/paper.pdf"))
     for url in ["http://intranet.example.org/", "http://mapped.example.org/", "http://both.example.org/",
                 "http://metadata.example.org/latest", "http://router.lan/", "http://localhost:8080/",
                 "ftp://example.org/x", "https://unknown.example.org/"]:
         with pytest.raises(BlockedAddress):
-            check_public(url)
+            public_addresses(httpx.URL(url))
 
 
-def test_checks_apply_only_to_queued_sources() -> None:
-    guard("http://router.lan/")  # the owner's own command-line runs are unchanged
-    with public_only():
-        with pytest.raises(BlockedAddress, match="local-network name"):
-            guard("http://router.lan/")
-    guard("http://router.lan/")
-
-
-def _transport(seen: list[str]) -> httpx.MockTransport:
+def _transport(seen: list[tuple]) -> httpx.MockTransport:
     def handle(request: httpx.Request) -> httpx.Response:
-        seen.append(str(request.url))
+        seen.append((request.url.host, request.headers["host"], request.extensions.get("sni_hostname")))
         if request.url.path == "/figure.png":
             return httpx.Response(302, headers={"location": "http://intranet.example.org/admin"})
         if request.url.path == "/moved":
@@ -59,12 +50,12 @@ def _transport(seen: list[str]) -> httpx.MockTransport:
 
 
 def test_downloads_check_every_redirect_step(tmp_path) -> None:
-    seen: list[str] = []
+    seen: list[tuple] = []
     with public_only():
         # A figure that redirects into the home network is refused before the request is made.
         with pytest.raises(BlockedAddress):
             capture.capture_url("https://example.org/figure.png", tmp_path / "figure.png", transport=_transport(seen))
-        assert seen == ["https://example.org/figure.png"]
+        assert seen == [("93.184.215.14", "example.org", "example.org")]
         metadata = capture.capture_url("https://example.org/moved", tmp_path / "moved.bin", transport=_transport(seen))
         assert metadata.resolved_url == "https://example.org/final" and metadata.byte_length == 30
         with pytest.raises(ValueError, match="redirected more than"):
@@ -78,11 +69,16 @@ def test_downloads_stop_at_the_size_limit(tmp_path, monkeypatch) -> None:
         capture.capture_url("https://example.org/big", tmp_path / "big.bin", transport=_transport([]))
 
 
-def test_head_requests_check_redirects() -> None:
-    redirects = next(handler for handler in network_guard.guarded_opener().handlers
-                     if isinstance(handler, urllib.request.HTTPRedirectHandler))
-    request = urllib.request.Request("https://example.org/paper", method="HEAD")
-    with public_only():
-        with pytest.raises(BlockedAddress):
-            redirects.redirect_request(request, None, 302, "Found", {}, "http://intranet.example.org/")
-        assert redirects.redirect_request(request, None, 302, "Found", {}, "https://example.org/other") is not None
+def test_head_uses_the_same_pinned_connection_and_redirect_policy():
+    seen = []
+    with public_only(), pytest.raises(BlockedAddress):
+        with network_guard.open_response("HEAD", "https://example.org/figure.png", headers={}, timeout=5,
+                                         transport=_transport(seen)):
+            pytest.fail("Unexpected response")
+    assert seen == [("93.184.215.14", "example.org", "example.org")]
+
+
+def test_queued_rendering_stops_before_launching_browser(tmp_path, monkeypatch):
+    monkeypatch.setattr(capture, "installed_browser", lambda: pytest.fail("browser lookup"))
+    with public_only(), pytest.raises(BlockedAddress, match="review it manually"):
+        capture.capture_rendered_url("https://example.org/article", tmp_path / "rendered.html")

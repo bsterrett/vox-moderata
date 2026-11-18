@@ -16,8 +16,8 @@ label, such as `R1`.
 ## Steps
 
 The owner works in CloudShell; the agent works on the computer. Do them in this
-order, without a long break between steps 4 and 5: a position saved between the
-copy and the deploy would be left behind.
+order. For the initial cutover, close the owner's reader on all devices before
+step 4 and keep it closed until the new API is deployed in step 5.
 
 1. **Owner:** sign in with an administrator identity, open
    [CloudShell in Oregon](https://us-west-2.console.aws.amazon.com/cloudshell/home?region=us-west-2),
@@ -36,7 +36,8 @@ copy and the deploy would be left behind.
 3. **Agent:** add the reader to the ignored settings file, as
    `"Readers": {"<reader sub>": "R1"}`.
 4. **Owner, first visit only:** check, then copy, the owner's positions and
-   notes. The copy never overwrites, and the originals stay for rollback:
+   notes. The script fills missing items and updates older copies. It preserves
+   newer reading state and leaves the originals for rollback.
 
    ```bash
    python3 migrate_reading_state.py --owner-sub OWNER_SUB
@@ -45,8 +46,9 @@ copy and the deploy would be left behind.
 
    It ends with `MIGRATION_COMPLETE`.
 5. **Agent:** run `hosting-deploy` and `publish-site`. (`hosting-deploy` refuses
-   to run while any of the owner's positions or notes are still only in the old
-   layout, so it cannot hide them by being run before step 4.) **Owner:** open the
+   deployment if a legacy note or position lacks an equal or newer copy. It
+   records a migration receipt for each verified document. Later deploys and
+   migration reruns preserve notes the owner subsequently deleted.) **Owner:** open the
    reader and check that your library, your place in a document, and your notes
    are all there.
 6. **Owner:** send the invitation. Cognito emails a temporary password, valid for
@@ -68,6 +70,11 @@ copy and the deploy would be left behind.
    - their documents go to AWS, Amazon Polly, and Claude;
    - what phone and browser they use, since only Chrome on Android has been
      tested.
+
+For an installation already using per-reader state, run the deployment check
+before rerunning the copy. If it reports missing items, compare them with the
+owner first. A deletion made before the first migration receipt looks the same
+as an interrupted copy.
 
 ## Undoing it
 

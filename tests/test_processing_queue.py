@@ -9,6 +9,7 @@ from dense_reader import policy_writer
 from dense_reader.hosting import api, stack
 from dense_reader.models import Block, NarrationUnit, SourceRef, SpikeDocument
 from dense_reader.processing_queue import (
+    Pipeline,
     QueueFailure,
     QueueSettings,
     approve_item,
@@ -17,6 +18,7 @@ from dense_reader.processing_queue import (
     document_id_for,
     process_queue,
     record,
+    reader_spent_usd,
     resolve_source,
 )
 from fakes import FakeTable
@@ -44,7 +46,8 @@ class Catalog:
     def get_object(self, Bucket, Key):  # noqa: N803 - boto3 names
         import io
 
-        assert Key == "library/catalog.json"
+        if Key != "library/catalog.json":
+            raise KeyError(Key)
         return {"Body": io.BytesIO(json.dumps({"documents": self.documents}).encode())}
 
 
@@ -54,7 +57,7 @@ def call(table, route, *, body=None, item_id=None, sub=OWNER, s3=None):
         event["pathParameters"] = {"itemId": item_id}
     if body is not None:
         event["body"] = json.dumps(body)
-    response = api.handler(event, s3=s3 or object(), table=table)
+    response = api.handler(event, s3=s3 or Catalog(), table=table)
     return response["statusCode"], json.loads(response["body"]) if "body" in response else None
 
 
@@ -293,9 +296,9 @@ class FakePipeline:
                  "reading_author": "Claude (test)"}, {"reported_cost_usd": 0.01})
 
     def estimate(self, document, run_dir):
-        return 25_000, self.cost
+        return 25_000, self.cost, 0.0
 
-    def synthesize(self, document, run_dir, cap):
+    def synthesize(self, document, run_dir, cap, queue_item_id):
         self.synthesized_caps.append(cap)
         units = [{"unit_id": unit.id, "audio_path": f"audio/{unit.id}.wav", "duration_seconds": 1.0,
                   "spoken_text": unit.spoken_text, "kind": unit.kind, "text": unit.text, "block_id": unit.block_id,
@@ -313,7 +316,7 @@ class FakePipeline:
                 handle.writeframes(b"\0\0" * 1600)
         return {"units": units, "total_duration_seconds": 600}
 
-    def publish(self, run_dir, document_id):
+    def publish(self, run_dir, document_id, queue_item_id):
         self.published.append((run_dir, document_id))
         return {"version": "abc"}
 
@@ -547,3 +550,88 @@ def test_decimal_estimates_survive_the_round_trip(owner) -> None:
     item = call(table, "POST /queue", body={"url": "https://example.org/x"})[1]["item"]
     table.items[("QUEUE", f"ITEM#{item['id']}")].update(status="needs_approval", estimate_usd=Decimal("2.75"))
     assert call(table, "GET /queue")[1]["items"][0]["estimate_usd"] == 2.75
+
+
+def test_hand_published_bundle_matches_in_api_and_worker(owner, tmp_path):
+    import io
+
+    class LegacyCatalog(Catalog):
+        def get_object(self, Bucket, Key):
+            if Key == "documents/by-hand/abcdef0123456789/bundle.json":
+                return {"Body": io.BytesIO(b'{"source_url":"https://arxiv.org/html/2310.18512v1"}')}
+            return super().get_object(Bucket, Key)
+
+    s3 = LegacyCatalog(("by-hand", "Prepared manually"))
+    url = "https://arxiv.org/pdf/2310.18512v2"
+    table = FakeTable()
+    status, response = call(table, "POST /queue", sub=FRIEND, s3=s3, body={"url": url})
+    assert status == 201 and response["item"]["document_id"] == "by-hand"
+    for sub in [OWNER, FRIEND]:
+        assert call(table, "GET /library", sub=sub, s3=s3)[1]["documents"] == s3.documents
+
+    table = FakeTable()
+    item_id = _queued(table, url=url, submitted_by=FRIEND)
+    pipeline = FakePipeline(tmp_path)
+    pipeline.published_documents = lambda: api.read_catalog(s3, "content", with_sources=True)
+    process_queue(table, pipeline, _settings(tmp_path, owner_sub=OWNER), worker="c", once=True)
+    assert table.items["QUEUE", f"ITEM#{item_id}"]["reused_from"] == "DOC#by-hand"
+    assert not pipeline.synthesized_caps
+
+
+def test_approval_keeps_the_full_estimate(tmp_path):
+    table = FakeTable()
+    item_id = _queued(table, submitted_by=FRIEND)
+    settings = _settings(tmp_path, owner_sub=OWNER)
+    pipeline = FakePipeline(tmp_path, cost=2.000016)
+    process_queue(table, pipeline, settings, worker="c", once=True)
+    assert approve_item(table, item_id)["approved_usd"] == Decimal("2.000016")
+    process_queue(table, pipeline, settings, worker="c", once=True)
+    assert table.items["QUEUE", f"ITEM#{item_id}"]["status"] == "published"
+
+
+def test_publication_retry_keeps_prior_speech_cost(tmp_path, owner):
+    from types import SimpleNamespace
+    from test_polly_document import FakePolly
+    from dense_reader.polly_document import ledger_total_usd
+
+    table = FakeTable()
+    item_id = _queued(table, submitted_by=FRIEND)
+    settings = _settings(tmp_path, owner_sub=OWNER)
+    pipeline = FakePipeline(tmp_path)
+    polly = FakePolly()
+    speech = Pipeline(SimpleNamespace(client=lambda service: polly), settings)
+    pipeline.estimate, pipeline.synthesize = speech.estimate, speech.synthesize
+    def fail_publish(*args):
+        raise OSError("publication interrupted")
+    pipeline.publish = fail_publish
+    process_queue(table, pipeline, settings, worker="c", once=True)
+    assert table.items["QUEUE", f"ITEM#{item_id}"]["status"] == "failed"
+    charge = ledger_total_usd(settings.ledger, queue_item_id=item_id)
+    requests = len(polly.requests)
+    assert charge > 0 and requests > 0
+    assert call(table, "PATCH /queue/{itemId}", sub=FRIEND, item_id=item_id, body={"action": "retry"})[0] == 200
+    pipeline.publish = lambda *args: None
+    process_queue(table, pipeline, settings, worker="c", once=True)
+    item = table.items["QUEUE", f"ITEM#{item_id}"]
+    assert len(polly.requests) == requests
+    assert item["status"] == "published" and float(item["estimate_usd"]) == charge
+    assert reader_spent_usd([item], FRIEND, OWNER) == charge
+
+
+def test_concurrent_add_and_retry_compete_for_one_slot(owner):
+    table = FakeTable()
+    for suffix in ["one", "two"]:
+        _queued(table, url=f"https://example.org/{suffix}", submitted_by=FRIEND)
+    failed = _queued(table, url="https://example.org/failed", submitted_by=FRIEND, status="failed")
+    transact = table.transact_write_items
+
+    def interleave(TransactItems):
+        table.meta.client.transact_write_items = transact
+        assert call(table, "PATCH /queue/{itemId}", sub=FRIEND, item_id=failed, body={"action": "retry"})[0] == 200
+        return transact(TransactItems)
+
+    table.transact_write_items = interleave
+    assert call(table, "POST /queue", sub=FRIEND, body={"url": "https://example.org/new"})[0] == 409
+    failed = _queued(table, url="https://example.org/again", submitted_by=FRIEND, status="failed")
+    assert call(table, "PATCH /queue/{itemId}", sub=FRIEND, item_id=failed, body={"action": "retry"})[0] == 409
+    assert sum(row.get("status") in api.QUEUE_ACTIVE for row in table.items.values()) == 3

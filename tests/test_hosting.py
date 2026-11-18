@@ -71,11 +71,11 @@ def test_api_serves_only_the_owner_and_invited_readers(library, monkeypatch) -> 
     response = api.handler(_event("GET /library", sub=FRIEND), s3=library, table=table)
     assert response["statusCode"] == 403 and "no access" in _body(response)["error"]
     response = api.handler(_event("GET /library"), s3=library, table=table)
-    assert _body(response) == {"documents": [{"id": "paper", "title": "Paper", "version": "abcdef0123456789"}]}
+    assert _body(response) == {"reader_sub": OWNER, "documents": [{"id": "paper", "title": "Paper", "version": "abcdef0123456789"}]}
 
     # An invited reader starts with an empty library: the owner's documents stay the owner's.
     monkeypatch.setenv("READER_SUBS", f"{FRIEND}, ")
-    assert _body(api.handler(_event("GET /library", sub=FRIEND), s3=library, table=table)) == {"documents": []}
+    assert _body(api.handler(_event("GET /library", sub=FRIEND), s3=library, table=table)) == {"reader_sub": FRIEND, "documents": []}
     response = api.handler(_event("GET /documents/{documentId}", sub=FRIEND, document_id="paper"), s3=library, table=table)
     assert response["statusCode"] == 404
 
@@ -90,6 +90,28 @@ def test_deploys_wait_for_the_owners_reading_state_to_be_copied() -> None:
     copied = api.state_key(OWNER, "paper")
     table.items[(copied, "NOTE#01")] = {"pk": copied, "sk": "NOTE#01"}
     assert unmigrated_documents(table, OWNER, ["paper", "essay", "fresh"]) == ["essay"]
+
+
+def test_partial_migration_and_later_intentional_deletion():
+    from dense_reader.hosting.deploy import unmigrated_documents
+
+    table = FakeTable()
+    old = "DOC#paper"
+    new = api.state_key(OWNER, "paper")
+    for pk, sk, fields in [(old, "POSITION", {"revision": 2}), (old, "NOTE#1", {"text": "note"}),
+                           (new, "POSITION", {"revision": 2})]:
+        table.put_item(Item={"pk": pk, "sk": sk, **fields})
+    assert unmigrated_documents(table, OWNER, ["paper"]) == ["paper"]
+    table.put_item(Item={"pk": new, "sk": "NOTE#1", "text": "note"})
+    table.items[new, "POSITION"]["revision"] = 1
+    assert unmigrated_documents(table, OWNER, ["paper"]) == ["paper"]
+    table.items[new, "POSITION"]["revision"] = 3
+    assert unmigrated_documents(table, OWNER, ["paper"]) == []
+    table.delete_item(Key={"pk": new, "sk": "NOTE#1"})
+    assert unmigrated_documents(table, OWNER, ["paper"]) == []
+    table.items[old, "POSITION"]["revision"] = 4
+    with pytest.raises(RuntimeError, match="Legacy state changed"):
+        unmigrated_documents(table, OWNER, ["paper"])
 
 
 def test_api_signs_only_objects_listed_in_the_bundle(library) -> None:
@@ -334,7 +356,7 @@ def test_hosted_shell_signs_in_with_pkce_and_starts_the_player(tmp_path) -> None
                                                            "Access-Control-Allow-Methods": "GET"})
             state["api_auth"].add(request.headers.get("authorization"))
             if url.path == "/library":
-                body = {"documents": [{"id": "paper", "title": "Paper", "version": bundle["version"]}]}
+                body = {"reader_sub": OWNER, "documents": [{"id": "paper", "title": "Paper", "version": bundle["version"]}]}
             else:
                 body = {"id": "paper", "title": "Paper", "version": bundle["version"], "data_path": "player-data.json",
                         "expires_in": 3600, "urls": {item["path"]: f"https://content.test/documents/paper/{bundle['version']}/{item['path']}"
@@ -467,7 +489,7 @@ def test_hosted_reader_syncs_position_and_notes(tmp_path) -> None:
     site = {f"/{path.name}": path.read_bytes() for path in build_site(tmp_path / "site", CONFIG)}
     elsewhere = {"version": version, "unit_id": "unit-2", "unit_index": 2, "block_id": "block-1", "sentence": "Second.",
                  "mode": "manual", "device": "computer", "saved_at": "2030-01-01T00:00:00.000Z"}
-    server = {"revision": 1, "position": elsewhere, "notes": [], "puts": [], "posts": []}
+    server = {"reader": OWNER, "revision": 1, "position": elsewhere, "notes": [], "puts": [], "posts": []}
     cors = {"Access-Control-Allow-Origin": "https://reader.test"}
 
     def handle(route, request):
@@ -494,7 +516,7 @@ def test_hosted_reader_syncs_position_and_notes(tmp_path) -> None:
 
         path, method = url.path, request.method
         if path == "/library":
-            return reply(200, {"documents": [{"id": "paper", "title": "Paper", "version": version}]})
+            return reply(200, {"reader_sub": server["reader"], "documents": [{"id": "paper", "title": "Paper", "version": version}]})
         if path == "/documents/paper":
             return reply(200, {"id": "paper", "title": "Paper", "version": version, "data_path": "player-data.json",
                                "expires_in": 3600, "urls": {item["path"]: f"https://content.test/documents/paper/{version}/{item['path']}"
@@ -557,6 +579,13 @@ def test_hosted_reader_syncs_position_and_notes(tmp_path) -> None:
         page.locator("#resume-go").click()
         assert page.locator(".passage.active").get_attribute("data-index") == "0"
         assert not problems, problems
+        # The next account on the same browser opens this shared document fresh.
+        page.locator('.passage[data-index="2"]').click()
+        page.wait_for_selector('.passage.active[data-index="2"]')
+        server.update(reader=FRIEND, position=None, revision=0, notes=[])
+        page.reload()
+        page.wait_for_selector('.passage.active[data-index="0"]')
+        assert page.evaluate("reader => localStorage.getItem('dense-reader:last-document:' + reader)", FRIEND) == "paper"
         launched.close()
 
 
@@ -621,7 +650,7 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
     waiting = {"id": "e" * 32, "url": "https://example.org/long", "kind": "web", "status": "needs_approval",
                "message": "Speech would cost about $2.50, above your $2.00 per-document limit; the owner can approve it",
                "submitted_at": "t", "updated_at": "t"}
-    server = {"items": [failed, waiting], "calls": [], "deny": False}
+    server = {"items": [failed, waiting], "calls": [], "deny": False, "full": True, "reader": OWNER}
 
     def handle(route, request):
         url = urlparse(request.url)
@@ -650,7 +679,7 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
         if server["deny"]:
             return reply(403, {"error": "This account has no access to the library"})
         if path == "/library":
-            return reply(200, {"documents": [{"id": "paper", "title": "Paper", "version": version},
+            return reply(200, {"reader_sub": server["reader"], "documents": [{"id": "paper", "title": "Paper", "version": version},
                                              {"id": "essay", "title": "Essay", "version": version}]})
         if path == "/queue" and method == "GET":
             return reply(200, {"items": server["items"], "can_approve": False})
@@ -663,6 +692,8 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
             server["items"].insert(0, item)
             return reply(201, {"item": item})
         if path == f"/queue/{failed['id']}" and method == "PATCH":
+            if server["full"]:
+                return reply(409, {"error": "You already have 3 sources waiting"})
             failed.update(status="queued")
             failed.pop("message")
             return reply(200, {"item": failed})
@@ -709,9 +740,12 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
         assert page.locator("#source-url").input_value() == ""
 
         failed_row.locator("button", has_text="Retry").click()
+        page.locator("#queue-note", has_text="3 sources waiting").wait_for()
+        server["full"] = False
+        failed_row.locator("button", has_text="Retry").click()
         page.locator('.queue-item[data-status="queued"]').nth(1).wait_for()
         assert [json.loads(data) for method, path, data in server["calls"]
-                if method == "PATCH" and path == f"/queue/{failed['id']}"] == [{"action": "retry"}]
+                if method == "PATCH" and path == f"/queue/{failed['id']}"] == [{"action": "retry"}] * 2
 
         # Opening a document shows the player with a way back to the library; a bare
         # address then reopens that document on this device.
@@ -723,6 +757,11 @@ def test_hosted_library_queues_sources_and_opens_documents(tmp_path) -> None:
         page.wait_for_selector(".passage")
         page.locator("#library-button").click()
         page.wait_for_selector("#queue-list .queue-item")
+
+        server["reader"] = FRIEND
+        page.goto("https://reader.test/")
+        page.wait_for_selector("#document-list a")
+        assert page.locator("#library").is_visible()
 
         # An account the API does not accept is told so and can sign out.
         server["deny"] = True

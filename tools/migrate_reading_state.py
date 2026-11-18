@@ -4,11 +4,10 @@ Before invited readers, reading state lived under `pk = "DOC#<document>"`. The
 API now reads `pk = "USER#<sub>#DOC#<document>"` (decision “Let invited readers
 use the hosted reader, starting with one friend”). The builder role may write
 only queue items, so an administrator runs this copy once, right before the API
-that reads the new layout is deployed: a position saved in between would be
-left behind.
+that reads the new layout is deployed. Close the reader during cutover.
 
-Each item is copied only if the copy does not exist yet, so a rerun is safe and
-never overwrites newer state. The originals stay in place for rollback: deploying
+A missing or older copy is updated. Documents verified by the deployment
+check are skipped on reruns, preserving later edits and deletions. The originals stay in place for rollback: deploying
 the previous API package reads them again.
 
 Default: list what would be copied, changing nothing. Add --apply to copy.
@@ -29,7 +28,7 @@ def legacy_items(table) -> list[dict]:
 
     items, start = [], None
     while True:
-        page = table.scan(FilterExpression=Attr("pk").begins_with("DOC#"),
+        page = table.scan(ConsistentRead=True, FilterExpression=Attr("pk").begins_with("DOC#"),
                           **({"ExclusiveStartKey": start} if start else {}))
         items.extend(page.get("Items", []))
         start = page.get("LastEvaluatedKey")
@@ -39,14 +38,28 @@ def legacy_items(table) -> list[dict]:
 
 def copy_items(table, items: list[dict], owner_sub: str, *, apply: bool) -> dict[str, int]:
     counts = {"positions": 0, "notes": 0, "already_copied": 0}
+    verified = set()
+    for pk in {item["pk"] for item in items}:
+        receipt = {"pk": "QUEUE", "sk": f"MIGRATION#{owner_sub}#{pk}"}
+        if table.get_item(Key=receipt, ConsistentRead=True).get("Item"):
+            verified.add(pk)
     for item in items:
+        if item["pk"] in verified:
+            counts["already_copied"] += 1
+            continue
         copy = {**item, "pk": f"USER#{owner_sub}#{item['pk']}"}
         kind = "positions" if item["sk"] == "POSITION" else "notes"
         if not apply:
             counts[kind] += 1
             continue
         try:
-            table.put_item(Item=copy, ConditionExpression="attribute_not_exists(pk)")
+            field = "revision" if kind == "positions" else "updated_at"
+            condition = {"ConditionExpression": "attribute_not_exists(pk)"}
+            if field in item:
+                condition = {"ConditionExpression": "attribute_not_exists(pk) OR #v < :old",
+                             "ExpressionAttributeNames": {"#v": field},
+                             "ExpressionAttributeValues": {":old": item[field]}}
+            table.put_item(Item=copy, **condition)
         except Exception as error:  # noqa: BLE001 - boto3 raises ClientError subclasses
             if (getattr(error, "response", None) or {}).get("Error", {}).get("Code") != "ConditionalCheckFailedException":
                 raise

@@ -220,7 +220,7 @@ def arxiv_id(url: str) -> str | None:
 def source_key(url: str) -> str:
     """What makes two queued addresses the same source: the arXiv paper in any version, else the address."""
     paper = arxiv_id(url)
-    return f"arxiv:{paper.lower()}" if paper else url
+    return f"arxiv:{paper.lower()}" if paper else url.split("#", 1)[0]
 
 
 def submitter(item: dict, owner: str) -> str:
@@ -228,10 +228,42 @@ def submitter(item: dict, owner: str) -> str:
     return item.get("submitted_by") or owner
 
 
-def shared_item(source: dict, title: str) -> dict:
-    """The changes that make a queued source share the document another queued source became."""
-    return {"status": "published", "document_id": source["document_id"], "title": title,
-            "reused_from": source["id"],
+def read_catalog(s3, bucket: str, *, with_sources=False) -> dict[str, dict]:
+    try:
+        entries = _read_json(s3, bucket, CATALOG_KEY).get("documents", [])
+    except s3.exceptions.NoSuchKey:
+        return {}
+    if with_sources:
+        for entry in entries:
+            if "source_url" not in entry:
+                # Catalogs published before source matching keep the URL in the bundle.
+                path = f"documents/{entry['id']}/{entry['version']}/bundle.json"
+                try:
+                    entry["source_url"] = _read_json(s3, bucket, path).get("source_url")
+                except s3.exceptions.NoSuchKey:
+                    pass
+    return {entry["id"]: entry for entry in entries}
+
+
+def published_match(url: str, items: list[dict], documents: dict, *, current_id=None) -> dict | None:
+    key = source_key(url)
+    for item in items:
+        document_id = item.get("document_id")
+        if (item["status"] == "published" and item["id"] != current_id and document_id in documents
+                and (not current_id or documents[document_id].get("queue_item_id") != current_id)
+                and source_key(item["url"]) == key):
+            entry, origin = documents[document_id], item["id"]
+            break
+    else:
+        for entry in documents.values():
+            if current_id and entry.get("queue_item_id") == current_id:
+                continue  # this worker can be recovering its own interrupted publication
+            if entry.get("source_url") and source_key(entry["source_url"]) == key:
+                origin = entry.get("queue_item_id") or f"DOC#{entry['id']}"
+                break
+        else:
+            return None
+    return {"status": "published", "document_id": entry["id"], "title": entry["title"], "reused_from": origin,
             "message": "Ready: it was already prepared for the library, so there was no new cost"}
 
 
@@ -256,7 +288,7 @@ def readable_documents(sub: str, owner: str, items: list[dict], documents: dict)
     readable = {item["document_id"] for item in published if submitter(item, owner) == sub}
     if sub == owner:
         through_queue = {item["document_id"] for item in published if not item.get("reused_from")}
-        readable |= {document_id for document_id in documents if document_id not in through_queue}
+        readable |= {doc for doc, entry in documents.items() if doc not in through_queue and not entry.get("queue_item_id")}
     return readable & set(documents)
 
 
@@ -290,10 +322,11 @@ def _queue_view(item: dict) -> dict:
     return view
 
 
-def _queue_items(table) -> list[dict]:
+def _queue_items(table, *, consistent=False) -> list[dict]:
     items, start = [], None
     while True:
         page = table.query(
+            ConsistentRead=consistent,
             KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues={":pk": QUEUE_KEY, ":prefix": "ITEM#"},
             **({"ExclusiveStartKey": start} if start else {}),
@@ -302,6 +335,39 @@ def _queue_items(table) -> list[dict]:
         start = page.get("LastEvaluatedKey")
         if not start:
             return items
+
+
+def _admit(table, item, condition):
+    """Admit a waiting item and advance this reader's admission revision atomically.
+
+    Existing active items count immediately. Worker transitions and removals can
+    only free capacity, so they do not need to update the revision.
+    """
+    sub = item["submitted_by"]
+    key = {"pk": QUEUE_KEY, "sk": f"ADMISSION#{sub}"}
+    revision = table.get_item(Key=key, ConsistentRead=True).get("Item", {}).get("revision", 0)
+    waiting = [row for row in _queue_items(table, consistent=True)
+               if row.get("submitted_by") == sub and row["status"] in QUEUE_ACTIVE]
+    if any(source_key(row["url"]) == source_key(item["url"]) for row in waiting):
+        return _response(409, {"error": "This source is already waiting"})
+    if len(waiting) >= int(os.environ.get("READER_QUEUE_LIMIT", READER_QUEUE_LIMIT)):
+        return _response(409, {"error": f"You already have {len(waiting)} sources waiting; try again once one is ready"})
+    unchanged = ({"ConditionExpression": "revision = :expected", "ExpressionAttributeValues": {":expected": revision}}
+                 if revision else {"ConditionExpression": "attribute_not_exists(pk)"})
+    try:
+        table.meta.client.transact_write_items(TransactItems=[
+            {"Put": {"TableName": table.name, "Item": {**key, "revision": revision + 1}, **unchanged}},
+            {"Put": {"TableName": table.name, "Item": item, **condition}},
+        ])
+    except Exception as error:
+        details = getattr(error, "response", {})
+        code = details.get("Error", {}).get("Code")
+        reasons = {r.get("Code") for r in details.get("CancellationReasons", [])} - {"None", None}
+        if code == "TransactionConflictException" or (code == "TransactionCanceledException" and reasons
+                                                      and reasons <= {"ConditionalCheckFailed", "TransactionConflict"}):
+            return _response(409, {"error": "The queue changed; try again"})
+        raise
+    return None
 
 
 def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dict:
@@ -320,26 +386,24 @@ def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dic
         for item in mine:
             if item["status"] in QUEUE_ACTIVE:
                 return _response(200, {"item": _queue_view(item), "duplicate": True})
-        published = [item for item in same if item["status"] == "published" and item.get("document_id")]
-        documents = catalog() if published else {}
-        ready = [item for item in published if item["document_id"] in documents]
-        for item in ready:
-            if submitter(item, owner) == sub:
+        documents = catalog(with_sources=True)
+        for item in mine:
+            if item["status"] == "published" and item.get("document_id") in documents:
                 return _response(200, {"item": _queue_view(item), "duplicate": True})
+        match = published_match(url, items, documents)
         now = _now()
         item = {"id": _note_id(), "url": url, "kind": source_kind(url), "status": "queued",
                 "submitted_by": sub, "submitted_at": now, "updated_at": now}
-        if ready:
-            # Another reader already has this source: share the published document at no new cost.
-            item.update(shared_item(ready[0], documents[ready[0]["document_id"]]["title"]))
+        if match:
+            item.update(match)
+        stored = {"pk": QUEUE_KEY, "sk": f"ITEM#{item['id']}", **item}
+        condition = {"ConditionExpression": "attribute_not_exists(pk)"}
+        if sub != owner and not match:
+            refused = _admit(table, stored, condition)
+            if refused:
+                return refused
         else:
-            limit = int(os.environ.get("READER_QUEUE_LIMIT", READER_QUEUE_LIMIT))
-            waiting = sum(1 for other in items if submitter(other, owner) == sub and other["status"] in QUEUE_ACTIVE)
-            if sub != owner and waiting >= limit:
-                return _response(409, {"error": f"You already have {waiting} sources waiting; "
-                                                "add more once one is ready"})
-        table.put_item(Item={"pk": QUEUE_KEY, "sk": f"ITEM#{item['id']}", **item},
-                       ConditionExpression="attribute_not_exists(pk)")
+            table.put_item(Item=stored, **condition)
         return _response(201, {"item": _queue_view(item)})
 
     item_id = (event.get("pathParameters") or {}).get("itemId", "")
@@ -376,6 +440,8 @@ def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dic
     if action == "approve":
         updated["approved_usd"] = item.get("estimate_usd")
     updated = {name: value for name, value in updated.items() if value is not None}
+    if action == "retry" and sub != owner:
+        return _admit(table, updated, unchanged) or _response(200, {"item": _queue_view(updated)})
     try:
         table.put_item(Item=updated, **unchanged)
     except Exception as error:  # noqa: BLE001
@@ -396,15 +462,11 @@ def handler(event: dict, context=None, *, s3=None, table=None) -> dict:
     bucket = os.environ["CONTENT_BUCKET"]
     published: dict[str, dict] | None = None
 
-    def catalog() -> dict:
+    def catalog(*, with_sources=False) -> dict:
         nonlocal s3, published
         if published is None:
             s3 = s3 or _s3()
-            try:
-                entries = _read_json(s3, bucket, CATALOG_KEY).get("documents", [])
-            except s3.exceptions.NoSuchKey:
-                entries = []
-            published = {entry["id"]: entry for entry in entries}
+            published = read_catalog(s3, bucket, with_sources=with_sources)
         return published
 
     route = event.get("routeKey")
@@ -418,7 +480,7 @@ def handler(event: dict, context=None, *, s3=None, table=None) -> dict:
     readable = readable_documents(sub, owner, _queue_items(table), documents)
 
     if route == "GET /library":
-        return _response(200, {"documents": [
+        return _response(200, {"reader_sub": sub, "documents": [
             {"id": entry["id"], "title": entry["title"], "version": entry["version"]}
             for entry in documents.values() if entry["id"] in readable
         ]})

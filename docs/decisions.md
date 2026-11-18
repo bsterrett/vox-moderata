@@ -767,8 +767,8 @@ invites. No reading feature changes. The owner chose:
 - **Queued addresses stay public.** The API refuses numeric addresses and
   local-network names. The queue worker refuses to fetch anything on a private,
   loopback, or link-local network, checking every redirect of its own downloads,
-  including figures, and stops downloads above 100 MB. The browser capture checks
-  each request before it is sent.
+  including figures, and stops downloads above 100 MB. The follow-up below
+  records the restriction on live browser rendering.
 
 Reasons: someone other than the owner using the reader is the quickest source of
 outside feedback. Until now only the owner chose what the computer fetched; a
@@ -787,14 +787,32 @@ items there once and leaves the originals. Queue items record who submitted them
 older items without that are the owner's. Adding a source already in your own
 library now says so instead of preparing it again. The builder and runtime role
 policies do not change, but the friend's login needs the administrator's
-CloudShell session, as the owner's did. Two risks remain: the browser capture
-cannot check redirect steps, and a site name can resolve differently between the
-check and the fetch. A filtering proxy would close both and is not built. Positions
+CloudShell session, as the owner's did. The initial browser and DNS redirect
+limitations were addressed in the 2026-11-18 follow-up below. Positions
 and notes find their sentence again only by exact text, so republishing a document
 another reader is in the middle of can lose their place; avoid it during the
 trial. Only the owner's Pixel with Chrome has been tested, and the friend's phone
 is not yet known. This narrows “Build for one English-speaking reader, eyes-free
 first”.
+
+#### 2026-11-18 follow-up after the two-reader review
+
+Queued downloads connect directly to a verified public address at each hop and
+keep the source hostname for HTTPS verification. If static extraction needs a
+live browser, the worker stops and asks the owner for manual review. Owner-run
+local imports still support browser rendering.
+
+A catalog entry now records its source URL. Existing bundles supply that URL
+for older entries, including papers published by hand. New queued publications
+also record their originating item. New submissions and retries share one
+atomic waiting limit. Polly ledger entries identify the paying queue item, so a
+retry can reuse audio and retain the reader's cost. Approvals retain the full
+estimate. The browser keeps each reader's position and last document separately.
+
+At migration cutover the deploy command verifies each legacy note and position.
+It records a digest of the verified legacy partition in the queue partition,
+where the builder already has write access. Later deployments use that receipt
+so deleting a migrated note is permanent. The originals remain for rollback.
 
 ## Open
 

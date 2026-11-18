@@ -88,7 +88,7 @@ the owner's computer”).
 
 - **Reader:** the library page lists published documents and the queue, and takes
   a link (arXiv, a web page, or a PDF). A bare address reopens the document last
-  opened on that device, or the only document; otherwise it shows the library.
+  opened by the signed-in reader on that device, or the only document; otherwise it shows the library.
   The Library button returns there.
 - **API:** `GET` and `POST /queue`, and `PATCH` (approve or retry) and `DELETE
   /queue/{itemId}`. Items live in the state table under `pk = "QUEUE"`, `sk =
@@ -115,9 +115,11 @@ administrator steps.
   `R1`). Anyone else who signs in is told the account has no access.
 - **Libraries:** a reader may open a document if one of their own queue items
   was published as it. The owner may also open documents published by hand. The
-  catalog itself is unchanged.
+  catalog records the source URL and the originating queue item for new publications.
+  For older entries, the bundle manifest supplies the source URL.
 - **Reading state:** positions and notes are kept under `pk =
-  "USER#<sub>#DOC#<id>"`.
+  "USER#<sub>#DOC#<id>"`. The browser also scopes its cached position and last
+  document to the signed-in reader.
 - **Queue:** items record `submitted_by`; older items without it are the owner's.
   Each reader lists, retries, and removes only their own. Only the owner
   approves: the owner's own items in the reader, anyone's with `process-queue
@@ -126,13 +128,16 @@ administrator steps.
   without being prepared again; the item records `reused_from`.
 - **Limits for invited readers:** at most three sources waiting, USD 2 per
   document, and USD 5 in total, counted from the estimates of their published
-  sources; above either, a source waits for the owner. The owner's limits and the
+  sources. Adds and retries compete for the same waiting slots. Speech already
+  requested for a queue item counts when a later attempt publishes it. Above
+  either spending limit, a source waits for the owner. The owner's limits and the
   overall Polly allowance (USD 10) are unchanged by this.
 - **Public addresses only:** the API refuses numeric and local-network
   addresses. The worker fetches inside `network_guard.public_only()`: each
   download and each redirect step must resolve only to public addresses, and
-  downloads stop at 100 MB. The browser capture checks each request but not its
-  redirect steps, and a name can resolve differently between check and fetch.
+  each connection uses one of those verified addresses. HTTPS verifies the
+  original hostname. Downloads stop at 100 MB. A queued page that needs a live
+  browser stops with a message asking the owner to review it manually.
 - **Exports:** `export-notes` exports feedback from every reader, labelled, and
   research notes only from the owner unless `--reader` names someone.
 

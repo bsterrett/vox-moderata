@@ -45,7 +45,7 @@ let playIntent = false; // whether the reader expects audio to be playing
 let recovering = false;
 let automaticRetries = 0;
 const MAX_AUTOMATIC_RETRIES = 1;
-const storageKey = `dense-reader-spike:${data.sourceUrl}`;
+const storageKey = store?.storageKey || `dense-reader-spike:${data.sourceUrl}`;
 const lastModeKey = 'dense-reader-spike:last-mode';
 function readStorage(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch (_) { return fallback; }

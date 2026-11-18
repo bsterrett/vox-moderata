@@ -28,17 +28,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .hosting.api import arxiv_id, shared_item, source_key, submitter
+import httpx
+
+from .hosting.api import arxiv_id, published_match, read_catalog, submitter
 from .models import SpikeDocument
-from .network_guard import guard, guarded_opener, public_only
+from .network_guard import open_response, public_only
 from .player import write_player
 from .polly_document import ledger_total_usd, plan_cost_usd, plan_polly_document, synthesize_polly_document
 from .prepare_document import DocumentPolicy, SkipRange, fetch_figures, prepare_document
@@ -95,7 +95,7 @@ def _iso(moment: datetime) -> str:
 def _stored(value):
     """DynamoDB needs Decimal rather than float."""
     if isinstance(value, float):
-        return Decimal(str(round(value, 4)))
+        return Decimal(str(value))
     return value
 
 
@@ -103,6 +103,7 @@ def queue_items(table) -> list[dict]:
     items, start = [], None
     while True:
         page = table.query(
+            ConsistentRead=True,
             KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues={":pk": QUEUE_KEY, ":prefix": "ITEM#"},
             **({"ExclusiveStartKey": start} if start else {}),
@@ -177,14 +178,10 @@ def approve_item(table, item_id: str) -> dict:
 
 
 def _head(url: str) -> tuple[int, str]:
-    guard(url)
-    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
     try:
-        with guarded_opener().open(request, timeout=30) as response:
-            return response.status, response.headers.get("Content-Type", "")
-    except urllib.error.HTTPError as error:
-        return error.code, ""
-    except (urllib.error.URLError, TimeoutError, ValueError):
+        with open_response("HEAD", url, headers={"User-Agent": USER_AGENT}, timeout=30) as (response, _):
+            return response.status_code, response.headers.get("Content-Type", "")
+    except (httpx.RequestError, ValueError):
         return 0, ""
 
 
@@ -276,33 +273,38 @@ def process_item(item: dict, pipeline, settings: QueueSettings, progress, *, rea
     (prepared_dir / "preparation.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                                                    encoding="utf-8")
 
-    characters, cost = pipeline.estimate(prepared, prepared_dir)
+    characters, remaining_cost, cached_cost = pipeline.estimate(prepared, prepared_dir)
+    # Older queue runs have untagged ledger entries. Adopt their existing cache
+    # once, before the first tagged request, even when synthesis later fails.
+    legacy_cost = float(item.get("legacy_cached_usd", cached_cost))
+    incurred = round(legacy_cost + ledger_total_usd(settings.ledger, queue_item_id=item["id"]), 6)
+    cost = round(incurred + remaining_cost, 6)
     owner = settings.is_owner(item)
     limit = settings.max_document_usd if owner else settings.reader_max_document_usd
     approved = float(item.get("approved_usd") or 0)
     if cost > approved:  # the owner's approval covers both limits
         if cost > limit:
             raise NeedsApproval(cost, limit, {"characters": characters})
-        left = settings.reader_allowance_usd - reader_spent_usd
+        left = round(settings.reader_allowance_usd - reader_spent_usd, 6)
         if not owner and cost > left:
             raise NeedsApproval(cost, limit, {"characters": characters}, reason="allowance", left_usd=max(left, 0.0))
     cap = max(limit, approved)
     spent = ledger_total_usd(settings.ledger)
-    if spent + cost > settings.allowance_usd:
+    if round(spent + remaining_cost, 6) > settings.allowance_usd:
         if not owner:
             raise QueueFailure("The speech budget on the owner's computer is used up for now; "
                                "ask the owner to raise it, then retry")
         raise QueueFailure(
-            f"Speech would cost about ${cost:.2f}, but only ${settings.allowance_usd - spent:.2f} of the "
+            f"Speech would cost about ${remaining_cost:.2f}, but only ${settings.allowance_usd - spent:.2f} of the "
             f"${settings.allowance_usd:.2f} Polly allowance is left; raise the allowance on the computer, then retry"
         )
-    progress(f"Synthesizing speech, about ${cost:.2f}")
-    manifest = pipeline.synthesize(prepared, prepared_dir, cap)
+    progress(f"Synthesizing speech, about ${remaining_cost:.2f}", legacy_cached_usd=legacy_cost)
+    manifest = pipeline.synthesize(prepared, prepared_dir, max(0, round(cap - incurred, 6)), item["id"])
     tracks = build_section_tracks(manifest, prepared_dir)
     write_player(prepared, manifest, prepared_dir, section_tracks=tracks)
 
     progress("Publishing")
-    pipeline.publish(prepared_dir, document_id)
+    pipeline.publish(prepared_dir, document_id, item["id"])
     minutes = round(float(manifest.get("total_duration_seconds", 0)) / 60)
     return {
         "status": "published",
@@ -330,22 +332,8 @@ def _approval_message(wait: NeedsApproval, item: dict, settings: QueueSettings) 
 
 def reader_spent_usd(items: list[dict], reader: str, owner: str) -> float:
     """Estimated speech cost of a reader's published sources, not counting shared ones."""
-    return sum(float(item.get("estimate_usd") or 0) for item in items
-               if submitter(item, owner) == reader and item["status"] == "published" and not item.get("reused_from"))
-
-
-def shared_document(item: dict, items: list[dict], pipeline) -> dict | None:
-    """The changes that share an existing document with ``item``, if a queued source already became one."""
-    key = source_key(item["url"])
-    candidates = [other for other in items if other["id"] != item["id"] and other["status"] == "published"
-                  and other.get("document_id") and source_key(other["url"]) == key]
-    if not candidates:
-        return None
-    documents = pipeline.published_documents()
-    for other in candidates:
-        if other["document_id"] in documents:
-            return shared_item(other, documents[other["document_id"]]["title"])
-    return None
+    return sum(float(item.get("prior_speech_usd" if item.get("reused_from") else "estimate_usd") or 0)
+               for item in items if submitter(item, owner) == reader and item["status"] == "published")
 
 
 def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once: bool = False, log=print) -> int:
@@ -358,19 +346,27 @@ def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once
         log(f"Processing {item['url']}")
         current = item
 
-        def progress(message: str) -> None:
+        def progress(message: str, **changes) -> None:
             nonlocal current
-            current = record(table, current, message=message)
+            current = record(table, current, message=message, **changes)
             log(f"  {message}")
 
         try:
             items = queue_items(table)
-            changes = shared_document(current, items, pipeline)
+            changes = published_match(current["url"], items, pipeline.published_documents(), current_id=current["id"])
             if changes is None:
                 spent = reader_spent_usd(items, submitter(current, settings.owner_sub), settings.owner_sub)
                 # The link may come from someone other than the owner: fetch only public addresses.
                 with public_only():
                     changes = process_item(current, pipeline, settings, progress, reader_spent_usd=spent)
+            else:
+                # Another publication may have appeared after this item's first paid attempt.
+                prior = round(float(current.get("legacy_cached_usd", 0))
+                              + ledger_total_usd(settings.ledger, queue_item_id=current["id"]), 6)
+                changes["estimate_usd"] = prior or None
+                if prior:
+                    changes["prior_speech_usd"] = prior
+                    changes["message"] += f"; an earlier attempt used about ${prior:.2f}"
         except NeedsApproval as wait:
             changes = {"status": "needs_approval", "estimate_usd": wait.estimate_usd,
                        "message": _approval_message(wait, current, settings)}
@@ -407,15 +403,17 @@ class Pipeline:
 
         return write_policy(document, model=self.settings.model, fragments=fragments, include_skip=include_skip)
 
-    def estimate(self, document: SpikeDocument, run_dir: Path) -> tuple[int, float]:
+    def estimate(self, document: SpikeDocument, run_dir: Path) -> tuple[int, float, float]:
         plan = plan_polly_document(document, run_dir, region=self.settings.region, voice=self.settings.voice)
-        return plan_cost_usd(plan)
+        characters, remaining = plan_cost_usd(plan)
+        _, cached = plan_cost_usd(plan, cached=True)
+        return characters, remaining, cached
 
-    def synthesize(self, document: SpikeDocument, run_dir: Path, max_cost_usd: float) -> dict:
+    def synthesize(self, document: SpikeDocument, run_dir: Path, max_cost_usd: float, queue_item_id: str) -> dict:
         return synthesize_polly_document(
             document, run_dir, client=self.session.client("polly"), region=self.settings.region,
             voice=self.settings.voice, max_cost_usd=max_cost_usd, allowance_usd=self.settings.allowance_usd,
-            ledger_path=self.settings.ledger,
+            ledger_path=self.settings.ledger, queue_item_id=queue_item_id,
         )
 
     def _bucket(self) -> str:
@@ -427,20 +425,10 @@ class Pipeline:
 
     def published_documents(self) -> dict[str, dict]:
         """The library catalog's documents by ID."""
-        from botocore.exceptions import ClientError
+        return read_catalog(self.session.client("s3"), self._bucket(), with_sources=True)
 
-        from .hosting.bundle import CATALOG_KEY
-
-        try:
-            body = self.session.client("s3").get_object(Bucket=self._bucket(), Key=CATALOG_KEY)["Body"].read()
-        except ClientError as error:
-            if error.response["Error"]["Code"] in {"NoSuchKey", "404"}:
-                return {}
-            raise
-        return {entry["id"]: entry for entry in json.loads(body).get("documents", [])}
-
-    def publish(self, run_dir: Path, document_id: str) -> dict:
+    def publish(self, run_dir: Path, document_id: str, queue_item_id: str) -> dict:
         from .hosting.bundle import build_bundle, publish_bundle
 
         bundle, files = build_bundle(run_dir, document_id)
-        return publish_bundle(self.session.client("s3"), self._bucket(), bundle, files)
+        return publish_bundle(self.session.client("s3"), self._bucket(), bundle, files, queue_item_id=queue_item_id)

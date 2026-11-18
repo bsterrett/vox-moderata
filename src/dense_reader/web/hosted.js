@@ -12,6 +12,10 @@
   const QUEUE_REFRESH_MS = 15000;
   let accessToken = null;
   let accessExpiresAt = 0;
+  let sessionRefresh = readRefresh();
+  window.addEventListener('storage', (event) => {
+    if ((event.key === REFRESH_KEY || event.key === null) && readRefresh() !== sessionRefresh) location.reload();
+  });
 
   class SignInNeeded extends Error {}
   // Signed in, but not as the owner or a reader the owner invited.
@@ -46,6 +50,7 @@
     try {
       if (token) localStorage.setItem(REFRESH_KEY, token);
       else localStorage.removeItem(REFRESH_KEY);
+      sessionRefresh = readRefresh();
     } catch (_) {}
   }
 
@@ -98,6 +103,7 @@
     }));
   }
   async function getAccessToken() {
+    if (readRefresh() !== sessionRefresh) throw new SignInNeeded();
     if (accessToken && Date.now() < accessExpiresAt) return accessToken;
     const refresh = readRefresh();
     if (!refresh) throw new SignInNeeded();
@@ -142,11 +148,12 @@
 
   // Reading position and notes, kept by the API. Position saves name the revision they
   // replace; a newer save from another device comes back as a conflict for the player.
-  function createStore(documentId, version, saved) {
+  function createStore(reader, documentId, version, saved) {
     const base = `/documents/${encodeURIComponent(documentId)}`;
     let revision = saved.revision || 0;
     return {
       version,
+      storageKey: `dense-reader:${reader}:document:${documentId}`,
       position: saved.position,
       async savePosition(position) {
         const response = await call(`${base}/position`, { method: 'PUT', body: { position, revision }, allow: [409] });
@@ -223,11 +230,11 @@
     };
   }
 
-  function readLastDocument() {
-    try { return localStorage.getItem(LAST_DOCUMENT_KEY); } catch (_) { return null; }
+  function readLastDocument(reader) {
+    try { return localStorage.getItem(`${LAST_DOCUMENT_KEY}:${reader}`); } catch (_) { return null; }
   }
-  function writeLastDocument(id) {
-    try { localStorage.setItem(LAST_DOCUMENT_KEY, id); } catch (_) {}
+  function writeLastDocument(reader, id) {
+    try { localStorage.setItem(`${LAST_DOCUMENT_KEY}:${reader}`, id); } catch (_) {}
   }
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -264,11 +271,9 @@
   let canApprove = false;
   async function queueAction(item, method, body) {
     const response = await call(`/queue/${encodeURIComponent(item.id)}`, { method, body, allow: [404, 409] });
-    if (response.status === 409) {
-      const answer = await response.json();
-      document.querySelector('#queue-note').textContent = answer.error || 'The queue changed.';
-    }
+    const conflict = response.status === 409 ? await response.json() : null;
     await refreshQueue();
+    if (conflict) document.querySelector('#queue-note').textContent = conflict.error || 'The queue changed.';
   }
   function actionButton(label, onClick) {
     const button = element('button', '', label);
@@ -378,6 +383,8 @@
   async function openLibrary() {
     show('Loading your library…');
     const library = await api('/library');
+    const reader = library.reader_sub;
+    if (!reader) throw new Error('The library service must be updated to identify this reader.');
     const view = location.hash.slice(1);
     const wanted = new URLSearchParams(view).get('doc');
     const published = new Set(library.documents.map((item) => item.id));
@@ -386,7 +393,7 @@
     let chosen = null;
     if (wanted && published.has(wanted)) chosen = wanted;
     else if (!view) {
-      const last = readLastDocument();
+      const last = readLastDocument(reader);
       if (last && published.has(last)) chosen = last;
       else if (library.documents.length === 1) chosen = library.documents[0].id;
     }
@@ -395,7 +402,7 @@
       return;
     }
     const entry = library.documents.find((item) => item.id === chosen);
-    writeLastDocument(entry.id);
+    writeLastDocument(reader, entry.id);
     libraryButton.hidden = false;
     libraryButton.onclick = () => { location.hash = 'library'; };
     show(`Loading ${entry.title}…`);
@@ -408,7 +415,7 @@
     const data = await response.json();
     show('Signed in', 'Sign out', signOut);
     document.body.classList.remove('loading');
-    startPlayer(data, createMedia(entry.id, details), createStore(entry.id, details.version, saved));
+    startPlayer(data, createMedia(entry.id, details), createStore(reader, entry.id, details.version, saved));
   }
 
   async function main() {

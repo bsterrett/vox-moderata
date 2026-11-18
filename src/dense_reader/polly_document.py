@@ -42,13 +42,15 @@ def synthesis_hash(text: str, *, region: str, voice: str) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-def ledger_total_usd(ledger_path: Path) -> float:
+def ledger_total_usd(ledger_path: Path, *, queue_item_id: str | None = None) -> float:
     if not ledger_path.exists():
         return 0.0
     total = 0.0
     for line in ledger_path.read_text(encoding="utf-8").splitlines():
         if line.strip():
-            total += float(json.loads(line)["estimated_usd"])
+            entry = json.loads(line)
+            if queue_item_id is None or entry.get("queue_item_id") == queue_item_id:
+                total += float(entry["estimated_usd"])
     return round(total, 6)
 
 
@@ -94,8 +96,9 @@ def plan_polly_document(document: SpikeDocument, run_dir: Path, *, region: str, 
     return plan
 
 
-def plan_cost_usd(plan: list[dict], price_per_million_usd: float = DEFAULT_NEURAL_PRICE_PER_MILLION_USD) -> tuple[int, float]:
-    characters = sum(len(item["unit"].spoken_text) for item in plan if not item["cached"])
+def plan_cost_usd(plan: list[dict], price_per_million_usd: float = DEFAULT_NEURAL_PRICE_PER_MILLION_USD,
+                  *, cached: bool = False) -> tuple[int, float]:
+    characters = sum(len(item["unit"].spoken_text) for item in plan if item["cached"] == cached)
     return characters, round(characters * price_per_million_usd / 1_000_000, 6)
 
 
@@ -110,6 +113,7 @@ def synthesize_polly_document(
     allowance_usd: float,
     ledger_path: Path,
     price_per_million_usd: float = DEFAULT_NEURAL_PRICE_PER_MILLION_USD,
+    queue_item_id: str | None = None,
 ) -> dict:
     plan = plan_polly_document(document, run_dir, region=region, voice=voice)
     characters, cost = plan_cost_usd(plan, price_per_million_usd)
@@ -141,13 +145,13 @@ def synthesize_polly_document(
             TextType="text",
             VoiceId=voice,
         )
-        _write_wav(audio_dir / item["filename"], _read_stream(response))
         requested += len(text)
         _append_ledger(
             ledger_path,
             {
                 "at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "document": document.slug,
+                **({"queue_item_id": queue_item_id} if queue_item_id else {}),
                 "unit_id": item["unit"].id,
                 "voice": voice,
                 "characters": len(text),
@@ -155,6 +159,7 @@ def synthesize_polly_document(
                 "request_id": _request_id(response),
             },
         )
+        _write_wav(audio_dir / item["filename"], _read_stream(response))
 
     units = []
     for item in plan:

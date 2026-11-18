@@ -95,7 +95,7 @@ def build_bundle(run_dir: Path, document_id: str) -> tuple[dict, dict[str, bytes
     return bundle, files
 
 
-def publish_bundle(s3, bucket: str, bundle: dict, files: dict[str, bytes | Path]) -> dict:
+def publish_bundle(s3, bucket: str, bundle: dict, files: dict[str, bytes | Path], *, queue_item_id: str | None = None) -> dict:
     """Upload missing objects, then the manifest, then point the catalog at this version."""
     from botocore.exceptions import ClientError
 
@@ -130,8 +130,16 @@ def publish_bundle(s3, bucket: str, bundle: dict, files: dict[str, bytes | Path]
         "id": bundle["document_id"],
         "title": bundle["title"],
         "version": bundle["version"],
+        "source_url": bundle["source_url"],
         "published_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    if queue_item_id:
+        entry["queue_item_id"] = queue_item_id
+    else:
+        # Republishing an existing queued paper by hand preserves its library membership.
+        prior = next((doc for doc in catalog["documents"] if doc["id"] == entry["id"]), {})
+        if prior.get("queue_item_id"):
+            entry["queue_item_id"] = prior["queue_item_id"]
     catalog["documents"] = [item for item in catalog["documents"] if item["id"] != entry["id"]] + [entry]
     s3.put_object(Bucket=bucket, Key=CATALOG_KEY, Body=json.dumps(catalog, indent=2).encode("utf-8"),
                   ContentType="application/json", CacheControl="no-store", **condition)

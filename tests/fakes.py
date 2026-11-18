@@ -1,6 +1,7 @@
 """Test doubles shared by the hosting and processing-queue tests."""
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 
 def _failed():
@@ -12,6 +13,7 @@ def _failed():
 # Each condition expression the code uses, evaluated against the stored item.
 CONDITIONS = {
     None: lambda current, values: True,
+    "attribute_not_exists(pk) OR #digest = :digest": lambda current, values: current is None or current["digest"] == values[":digest"],
     "attribute_not_exists(pk)": lambda current, values: current is None,
     "attribute_exists(pk)": lambda current, values: current is not None,
     "revision = :expected": lambda current, values: current is not None and current["revision"] == values[":expected"],
@@ -23,7 +25,7 @@ CONDITIONS = {
     "#s = :processing AND claimed_by = :me": lambda current, values: current is not None
     and current["status"] == values[":processing"] and current.get("claimed_by") == values[":me"],
 }
-NAMES = {None: None, "#s": "status"}
+NAMES = {None: None, "#s": "status", "#digest": "digest"}
 
 
 def _copy(item):
@@ -41,6 +43,8 @@ class FakeTable:
     """The subset of a DynamoDB Table resource the code uses, with its conditions."""
 
     def __init__(self) -> None:
+        self.name = "test-state"
+        self.meta = SimpleNamespace(client=self)
         self.items: dict[tuple[str, str], dict] = {}
 
     def _check(self, key, condition, values, names):
@@ -51,7 +55,7 @@ class FakeTable:
         if not CONDITIONS[condition](self.items.get(key), values or {}):
             raise _failed()
 
-    def get_item(self, Key):  # noqa: N803 - boto3 names
+    def get_item(self, Key, ConsistentRead=False):  # noqa: N803 - boto3 names
         item = self.items.get((Key["pk"], Key["sk"]))
         return {"Item": _copy(item)} if item else {}
 
@@ -69,8 +73,22 @@ class FakeTable:
         self._check(key, ConditionExpression, ExpressionAttributeValues, ExpressionAttributeNames)
         self.items.pop(key, None)
 
-    def query(self, KeyConditionExpression, ExpressionAttributeValues, ExclusiveStartKey=None):  # noqa: N803
-        assert KeyConditionExpression == "pk = :pk AND begins_with(sk, :prefix)"
+    def query(self, KeyConditionExpression, ExpressionAttributeValues, ExclusiveStartKey=None, ConsistentRead=False):  # noqa: N803
+        assert KeyConditionExpression in {"pk = :pk", "pk = :pk AND begins_with(sk, :prefix)"}
         values = ExpressionAttributeValues
         return {"Items": [_copy(item) for (pk, sk), item in sorted(self.items.items())
-                          if pk == values[":pk"] and sk.startswith(values[":prefix"])]}
+                          if pk == values[":pk"] and sk.startswith(values.get(":prefix", ""))]}
+
+    def transact_write_items(self, TransactItems):
+        from botocore.exceptions import ClientError
+
+        previous = self.items.copy()
+        try:
+            for action in TransactItems:
+                put = dict(action["Put"])
+                assert put.pop("TableName") == self.name
+                self.put_item(**put)
+        except ClientError as error:
+            self.items = previous
+            raise ClientError({"Error": {"Code": "TransactionCanceledException"},
+                               "CancellationReasons": [{"Code": "ConditionalCheckFailed"}]}, "TransactWriteItems") from error

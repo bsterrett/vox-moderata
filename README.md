@@ -171,11 +171,12 @@ uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document
 ```
 
 `process-queue` handles sources queued from the reader's library page, by the
-owner or an invited reader: it captures each one (from public addresses only),
+owner or an invited reader. It captures public sources,
 has Claude (through the `claude` command, with no tools) write its narration
 policy, prepares narration, and publishes it after Polly synthesis. A source
-another reader already has is shared instead. A source whose estimate is above
-`--max-document-usd` (default 2) waits for approval in the reader; an invited
+already prepared, including one published by hand, is reused. Queued pages
+that require live browser rendering stop for manual review. A source whose
+estimate is above `--max-document-usd` (default 2) waits for approval in the reader; an invited
 reader's source waits above `--reader-max-document-usd` (default 2) or past
 `--reader-allowance-usd` (default 5 in total), and only the owner approves it,
 with `--approve <item id>`. `--allowance-usd` (default 10) caps the ledger total.

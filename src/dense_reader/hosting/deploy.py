@@ -118,23 +118,54 @@ def deploy_stack(session, settings: dict, *, code_key: str = "", log=print) -> d
     return stack_outputs(cloudformation)
 
 
-def unmigrated_documents(table, owner_sub: str, document_ids: list[str]) -> list[str]:
-    """Documents with the owner's position or notes only in the layout from before invited readers.
+def _legacy_state(table, pk):
+    items = []
+    start = None
+    while True:
+        page = table.query(KeyConditionExpression="pk = :pk", ExpressionAttributeValues={":pk": pk},
+                           ConsistentRead=True, **({"ExclusiveStartKey": start} if start else {}))
+        items.extend(page["Items"])
+        start = page.get("LastEvaluatedKey")
+        if not start:
+            return items
 
-    Deploying the API that reads `USER#<sub>#DOC#<id>` before an administrator
-    copies them (`tools/migrate_reading_state.py`) would hide them from the owner.
-    """
+
+def _copy_is_current(table, target_pk, item):
+    key = {"pk": target_pk, "sk": item["sk"]}
+    copy = table.get_item(Key=key, ConsistentRead=True).get("Item")
+    if not copy:
+        return False
+    version = "revision" if item["sk"] == "POSITION" else "updated_at"
+    return copy == {**item, **key} or (version in copy and version in item and copy[version] > item[version])
+
+
+def unmigrated_documents(table, owner_sub: str, document_ids: list[str]) -> list[str]:
+    """Verify each legacy item once. Keep a receipt for the verified legacy snapshot."""
     from .api import state_key
 
-    def has_state(pk: str) -> bool:
-        if table.get_item(Key={"pk": pk, "sk": "POSITION"}).get("Item"):
-            return True
-        page = table.query(KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
-                           ExpressionAttributeValues={":pk": pk, ":prefix": "NOTE#"})
-        return bool(page.get("Items"))
-
-    return [document_id for document_id in document_ids
-            if has_state(f"DOC#{document_id}") and not has_state(state_key(owner_sub, document_id))]
+    waiting = []
+    for document_id in document_ids:
+        old_pk = f"DOC#{document_id}"
+        old = _legacy_state(table, old_pk)
+        snapshot = json.dumps(sorted(old, key=lambda item: item["sk"]), sort_keys=True, default=str).encode()
+        digest = hashlib.sha256(snapshot).hexdigest()
+        receipt = {"pk": "QUEUE", "sk": f"MIGRATION#{owner_sub}#{old_pk}"}
+        verified = table.get_item(Key=receipt, ConsistentRead=True).get("Item")
+        if verified:
+            if verified["digest"] != digest:
+                raise RuntimeError(f"Legacy state changed after verification for {document_id}; reconcile it before deployment")
+            continue
+        if not old:
+            continue
+        if all(_copy_is_current(table, state_key(owner_sub, document_id), item) for item in old):
+            # Simultaneous checks can record the same snapshot, but never replace a different one.
+            table.put_item(Item={**receipt, "digest": digest},
+                           ConditionExpression="attribute_not_exists(pk) OR #digest = :digest",
+                           ExpressionAttributeNames={"#digest": "digest"},
+                           ExpressionAttributeValues={":digest": digest})
+        else:
+            waiting.append(document_id)
+    return waiting
 
 
 def check_reading_state_copied(session, settings: dict) -> None:

@@ -9,20 +9,18 @@ use the hosted reader, starting with one friend”.
 Checks apply only inside ``public_only()``, which the queue worker uses; the
 owner's own command-line runs are unchanged. Each check resolves the host name and
 refuses it if any address is private, loopback, link-local, multicast, or
-otherwise not globally routable. The plain downloads (`capture.capture_url` and the
-queue's HEAD request) check every redirect step. The browser capture checks each
-request but cannot check its redirect steps, and a name can resolve differently
-between the check and the fetch; a filtering proxy would close both gaps.
+otherwise not globally routable. GET and HEAD connect directly to an approved
+address at every hop, retaining the original HTTP host and TLS identity.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import socket
-import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
-from urllib.parse import urlsplit
+
+import httpx
 
 from .hosting.api import LOCAL_SUFFIXES  # the API refuses the same names when a source is queued
 
@@ -55,35 +53,49 @@ def _public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def check_public(url: str) -> None:
-    """Raise BlockedAddress unless ``url`` is an http(s) address whose host resolves only to public addresses."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").rstrip(".").lower()
-    if parts.scheme not in {"http", "https"} or not host:
-        raise BlockedAddress(f"Only web addresses can be fetched: {url[:200]}")
+def public_addresses(url: httpx.URL) -> list[str]:
+    host = url.raw_host.decode("ascii").rstrip(".").lower()
+    if url.scheme not in {"http", "https"} or not host or url.userinfo:
+        raise BlockedAddress("Only public HTTP(S) addresses without credentials can be fetched")
     if host == "localhost" or host.endswith(LOCAL_SUFFIXES):
         raise BlockedAddress(f"{host} is a local-network name; sources must be on the public web")
     try:
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-        addresses = {info[4][0] for info in resolve(host, port, type=socket.SOCK_STREAM)}
+        port = url.port or (443 if url.scheme == "https" else 80)
+        addresses = list(dict.fromkeys(info[4][0] for info in resolve(host, port, type=socket.SOCK_STREAM)))
     except (OSError, ValueError) as error:
         raise BlockedAddress(f"Could not look up {host}") from error
     if not addresses or not all(_public(address) for address in addresses):
         raise BlockedAddress(f"{host} is on a private or local network; sources must be on the public web")
+    return addresses
 
 
-def guard(url: str) -> None:
-    """Check ``url`` when fetches are limited to public addresses."""
-    if active():
-        check_public(url)
-
-
-class _GuardedRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913 - urllib's signature
-        guard(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def guarded_opener() -> urllib.request.OpenerDirector:
-    """A urllib opener that checks each redirect step."""
-    return urllib.request.build_opener(_GuardedRedirects)
+@contextmanager
+def open_response(method, url, *, headers, timeout, transport=None, max_redirects=10):
+    """Stream a response and its logical URL. Each hop gets its own TLS connection."""
+    current = httpx.URL(url)
+    restricted = active()
+    for _ in range(max_redirects + 1):
+        addresses = public_addresses(current) if restricted else [None]
+        for index, address in enumerate(addresses):
+            with httpx.Client(timeout=timeout, transport=transport, trust_env=not restricted) as client:
+                request = client.build_request(method, current, headers=headers)
+                if restricted:
+                    # build_request has already set Host (including any explicit port).
+                    request.extensions["sni_hostname"] = current.raw_host.decode("ascii")
+                    request.url = current.copy_with(host=address)
+                    request.headers["accept-encoding"] = "identity"
+                try:
+                    response = client.send(request, stream=True)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if index + 1 == len(addresses):
+                        raise
+                    continue
+                try:
+                    if response.has_redirect_location:
+                        current = current.join(response.headers["location"])
+                        break
+                    yield response, str(current)
+                    return
+                finally:
+                    response.close()
+    raise ValueError(f"Source redirected more than {max_redirects} times")

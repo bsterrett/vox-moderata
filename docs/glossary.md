@@ -122,7 +122,11 @@ should not change without a decision-log entry.
   approval* (its Polly estimate is above a per-document cap or an invited
   reader's allowance). Each reader sees only their own items.
 - **Shared source:** a queue item that was published by pointing at the document
-  another reader's item already became (`reused_from`), at no new cost.
+  already prepared for the same source. `reused_from` identifies the originating
+  queue item, or `DOC#<id>` for a document published by hand. Sharing incurs no
+  new speech cost.
+- **Migration receipt:** a digest of one verified legacy document partition,
+  recorded at cutover so later edits and deletions stay with the reader.
 - **Queue worker:** `dense-reader process-queue`, run on the owner's computer,
   which claims and processes queue items, fetching only public addresses.
 - **Document policy (narration policy file):** the per-document rules for which

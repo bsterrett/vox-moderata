@@ -6,14 +6,12 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import httpx
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from . import network_guard
 
 USER_AGENT = "DenseReaderResearch/0.1 (+local extraction quality study)"
-MAX_REDIRECTS = 10
 MAX_BYTES = 100 * 1024 * 1024
 
 
@@ -35,35 +33,24 @@ def capture_url(url: str, destination: Path, *, timeout_seconds: float = 60.0, t
     `network_guard`), and downloads stop at MAX_BYTES.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
-    current = url
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=timeout_seconds,
-        headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
-        transport=transport,
-    ) as client:
-        for _ in range(MAX_REDIRECTS + 1):
-            network_guard.guard(current)
-            with client.stream("GET", current) as response:
-                if response.is_redirect:
-                    current = str(response.url.join(response.headers["location"]))
-                    continue
-                response.raise_for_status()
-                chunks, size = [], 0
-                for chunk in response.iter_bytes():
-                    size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise ValueError(f"{url[:200]} is larger than {MAX_BYTES // (1024 * 1024)} MB")
-                    chunks.append(chunk)
-                break
-        else:
-            raise ValueError(f"{url[:200]} redirected more than {MAX_REDIRECTS} times")
+    with network_guard.open_response(
+        "GET", url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"}, timeout=timeout_seconds, transport=transport,
+    ) as (response, resolved_url):
+        response.raise_for_status()
+        if network_guard.active() and response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise ValueError("Queued downloads require an uncompressed response to enforce the size limit")
+        chunks, size = [], 0
+        for chunk in response.iter_bytes(chunk_size=64 * 1024):
+            size += len(chunk)
+            if size > MAX_BYTES:
+                raise ValueError(f"Source is larger than {MAX_BYTES // (1024 * 1024)} MB")
+            chunks.append(chunk)
 
     payload = b"".join(chunks)
     destination.write_bytes(payload)
     metadata = CaptureMetadata(
         requested_url=url,
-        resolved_url=str(response.url),
+        resolved_url=resolved_url,
         fetched_at=datetime.now(timezone.utc).isoformat(),
         status_code=response.status_code,
         content_type=response.headers.get("content-type", ""),
@@ -91,30 +78,12 @@ def installed_browser() -> Path | None:
 
 def capture_rendered_url(url: str, destination: Path) -> CaptureMetadata:
     """Capture a browser-rendered DOM using an already-installed local browser."""
+    if network_guard.active():
+        raise network_guard.BlockedAddress("This page needs browser rendering. Ask the owner to review it manually.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     executable = installed_browser()
     if executable is None:
         raise RuntimeError("No supported installed Edge or Chrome executable was found")
-    # Read once here: Playwright may call the route handler outside this context.
-    public_only = network_guard.active()
-    if public_only:
-        network_guard.check_public(url)
-    checked: dict[str, bool] = {}
-
-    def only_public(route) -> None:
-        request_url = route.request.url
-        host = request_url.split("/", 3)[2] if request_url.startswith(("http://", "https://")) else ""
-        if host and host not in checked:
-            try:
-                network_guard.check_public(request_url)
-                checked[host] = True
-            except network_guard.BlockedAddress:
-                checked[host] = False
-        if host and not checked[host]:
-            route.abort("blockedbyclient")
-        else:
-            route.continue_()
-
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=str(executable), headless=True)
         context = browser.new_context(
@@ -122,8 +91,6 @@ def capture_rendered_url(url: str, destination: Path) -> CaptureMetadata:
             service_workers="block",
             user_agent=USER_AGENT,
         )
-        if public_only:
-            context.route("**/*", only_public)
         page = context.new_page()
         response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
         try:
@@ -136,10 +103,6 @@ def capture_rendered_url(url: str, destination: Path) -> CaptureMetadata:
         status_code = response.status if response else 0
         context.close()
         browser.close()
-    if public_only:
-        # The route check does not see redirect steps; at least refuse a page that ended up local.
-        network_guard.check_public(resolved_url)
-
     destination.write_bytes(payload)
     metadata = CaptureMetadata(
         requested_url=url,
