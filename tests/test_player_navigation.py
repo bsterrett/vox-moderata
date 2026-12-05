@@ -421,18 +421,44 @@ def test_pause_between_sentences_stretches_or_cuts_the_baked_silence(browser, tm
 
     # Speed applies to speech; the pause stays in real seconds.
     page.locator('.passage[data-index="0"]').click()
-    _set_timing(page, "speed", 2)
+    _set_timing(page, "speed", 20)  # 2× on the faster half
     _set_timing(page, "sentence-pause", 1.0)
     fast = _play_until_unit(page, 1)
     assert fast["elapsed"] == pytest.approx(0.15 + 1.0, abs=0.25)
 
     # A table pause is cut short too: 10 s of silence is baked after unit 1.
     page.locator('.passage[data-index="1"]').click()
-    _set_timing(page, "speed", 1)
+    _set_timing(page, "speed", 0)  # midpoint, 1×
     _set_timing(page, "table-pause", 0.5)
     table = _play_until_unit(page, 2)
     assert table["elapsed"] == pytest.approx(0.3 + 0.5, abs=0.25)
     assert table["seeks"] >= 1
+    assert not errors, errors
+    page.close()
+
+
+def test_speed_slider_centers_normal_speed_and_restores_slower_rates(browser, tmp_path) -> None:
+    page, errors = _open(browser, _player(tmp_path, tracks=True))
+    page.locator("#timing summary").click()
+    slider = page.get_by_role("slider", name="Speed", exact=True)
+    audio = page.locator("#audio")
+
+    slider.press("Home")
+    assert audio.evaluate("audio => audio.playbackRate") == pytest.approx(0.5)
+    slider.press("End")
+    assert audio.evaluate("audio => audio.playbackRate") == pytest.approx(2.5)
+    slider.click()  # Playwright clicks the physical center of the track.
+    assert audio.evaluate("audio => audio.playbackRate") == pytest.approx(1)
+    for key, expected in [("ArrowLeft", "0.95×"), ("ArrowRight", "1.00×"), ("ArrowRight", "1.05×")]:
+        slider.press(key)
+        assert slider.get_attribute("aria-valuetext") == expected
+
+    _set_timing(page, "speed", -15)  # halfway down the slower half
+    assert audio.evaluate("audio => audio.playbackRate") == pytest.approx(0.75)
+    assert page.evaluate("JSON.parse(localStorage.getItem('dense-reader-spike:timing')).speed") == 0.75
+    page.reload()
+    assert slider.input_value() == "-15"
+    assert slider.get_attribute("aria-valuetext") == "0.75×"
     assert not errors, errors
     page.close()
 

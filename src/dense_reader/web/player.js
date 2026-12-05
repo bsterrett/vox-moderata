@@ -32,6 +32,12 @@ const MIN_RATE = 0.0625;
 // starts slowed down; Polly's own leading silence (about 0.1 s) adds a margin.
 const SETTLE_SECONDS = 0.06;
 const TIMING_DEFAULTS = { speed: 1, sentencePause: 0.5, tablePause: 6 };
+const speedRange = { min: 0.5, max: 2.5, step: 0.05 };
+const timingRanges = { speed: speedRange, sentencePause: sentencePauseInput, tablePause: tablePauseInput };
+// Each half of the track spans the distance from normal speed to its own endpoint.
+function speedSpan(slower) {
+  return slower ? 1 - speedRange.min : speedRange.max - 1;
+}
 const timingKey = 'dense-reader-spike:timing';
 let advanceTimer = null;
 let speechTimer = null;
@@ -70,7 +76,7 @@ const timing = (() => {
     return value !== undefined && value !== null && number >= Number(input.min) && number <= Number(input.max) ? number : fallback;
   };
   return {
-    speed: pick(speed, source.speed, TIMING_DEFAULTS.speed),
+    speed: pick(speedRange, source.speed, TIMING_DEFAULTS.speed),
     sentencePause: pick(sentencePauseInput, source.sentencePause, TIMING_DEFAULTS.sentencePause),
     tablePause: pick(tablePauseInput, source.tablePause, TIMING_DEFAULTS.tablePause),
     open: Boolean(stored?.open),
@@ -78,7 +84,7 @@ const timing = (() => {
 })();
 const timingInputs = { speed, sentencePause: sentencePauseInput, tablePause: tablePauseInput };
 function renderTiming() {
-  speed.value = String(timing.speed);
+  speed.value = String(Math.round((timing.speed - 1) / speedSpan(timing.speed < 1) * Number(speed.max)));
   sentencePauseInput.value = String(timing.sentencePause);
   tablePauseInput.value = String(timing.tablePause);
   const shown = {
@@ -86,6 +92,7 @@ function renderTiming() {
     sentencePause: `${timing.sentencePause.toFixed(2)} s`,
     tablePause: `${timing.tablePause.toFixed(1)} s`,
   };
+  speed.setAttribute('aria-valuetext', shown.speed);
   for (const [name, text] of Object.entries(shown)) document.querySelector(`#${timingInputs[name].id}-value`).textContent = text;
   document.querySelector('#timing-summary').textContent =
     `Speed ${shown.speed} · Pause ${shown.sentencePause} · Table ${shown.tablePause}`;
@@ -634,10 +641,10 @@ function reloadCurrent() {
 formatSelect.addEventListener('change', reloadCurrent);
 // Speed applies while dragging; a changed pause applies to the pause now playing too.
 function setTiming(name, value) {
-  const input = timingInputs[name];
-  const step = Number(input.step);
+  const range = timingRanges[name];
+  const step = Number(range.step);
   const snapped = Math.round(value / step) * step;
-  timing[name] = Number(Math.min(Number(input.max), Math.max(Number(input.min), snapped)).toFixed(4));
+  timing[name] = Number(Math.min(Number(range.max), Math.max(Number(range.min), snapped)).toFixed(4));
   renderTiming();
   writeStorage(timingKey, timing);
   if (name === 'speed') {
@@ -652,12 +659,22 @@ function setTiming(name, value) {
   checkBoundary();
 }
 for (const [name, input] of Object.entries(timingInputs)) {
-  input.addEventListener('input', () => setTiming(name, Number(input.value)));
+  input.addEventListener('input', () => {
+    const position = Number(input.value);
+    setTiming(name, input === speed ? 1 + position / Number(speed.max) * speedSpan(position < 0) : position);
+  });
 }
+// A native arrow step is one track position. A speed step spans three positions below 1×.
+speed.addEventListener('keydown', (event) => {
+  const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
+  if (!direction) return;
+  event.preventDefault();
+  setTiming('speed', timing.speed + direction * speedRange.step);
+});
 document.querySelectorAll('.nudge').forEach((button) => {
   button.addEventListener('click', () => {
     const name = button.dataset.timing;
-    setTiming(name, timing[name] + Number(button.dataset.direction) * Number(timingInputs[name].step));
+    setTiming(name, timing[name] + Number(button.dataset.direction) * Number(timingRanges[name].step));
   });
 });
 timingPanel.addEventListener('toggle', () => {

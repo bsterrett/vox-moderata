@@ -40,7 +40,7 @@ has the feedback and the changes made from it.
 Notes on sentences (marked Research or Feedback) and cross-device resume are
 deployed (2026-11-15); switching devices is not yet tried. Speed, the pause
 between sentences, and the pause after tables are continuous sliders
-(2026-11-17).
+(2026-11-17). The speed slider centers 1×, giving slower speeds half the track.
 The reader's library page takes links to new sources (arXiv, web pages, PDF
 links); `process-queue` on the owner's computer prepares, voices, and publishes
 them (2026-11-17). The invited-reader API and site are live as of 2026-11-18,

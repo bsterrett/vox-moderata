@@ -611,7 +611,7 @@ each with − and + buttons for single steps:
 - **Speed:** 0.5× to 2.5× in steps of 0.05, applied while dragging. Chrome changes
   speed by time-stretching with the pitch preserved (WSOLA, an overlap-and-add
   method) rather than by resampling, so no aliasing is introduced; very slow or
-  fast speech can warble slightly.
+  fast speech can warble slightly. The 2026-12-04 decision centers 1× on this slider.
 - **Pause between sentences:** 0 to 3 seconds in steps of 0.05, default 0.5 (the
   silence format B already had). Polly leaves about 0.1 seconds of silence at each
   end of a clip, so the gap between words is the setting plus about 0.2 seconds.
@@ -818,6 +818,13 @@ Deployment on 2026-11-18 passed the migration check and updated the API in
 place with one invited account configured. After CloudFront refreshed, all six
 site files matched the build from commit `5f21344`. A fresh browser reached
 the Cognito sign-in form, and unsigned library and queue requests returned 401.
+
+### 2026-12-04 — Center normal speed on the playback slider
+
+The owner usually slows papers down. Give the slower and faster settings equal
+space on the track, with 0.5× at the left, 1× in the middle, and 2.5× at the
+right. Each half is linear. Dragging, arrow keys, and the − and + buttons select
+rates in 0.05× increments. The device stores the selected playback rate.
 
 ## Open
 

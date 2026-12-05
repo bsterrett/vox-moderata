@@ -95,6 +95,8 @@ deployment. It should support:
 - Switching immediately between continuous playback and stopping at every
   sentence. Neither mode is the default; the player remembers the last one used.
 - Sentence-level replay, previous, and next controls.
+- Equal space on the speed slider for slowing down and speeding up, with 1× at
+  the midpoint. The owner usually slows papers down to follow the reasoning.
 - Highlighting the active sentence and showing nearby links, figures, and
   captions.
 - Inspecting equations and tables rather than forcing a literal narration when
