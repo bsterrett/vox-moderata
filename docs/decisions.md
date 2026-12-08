@@ -816,7 +816,7 @@ so deleting a migrated note is permanent. The originals remain for rollback.
 
 Deployment on 2026-11-18 passed the migration check and updated the API in
 place with one invited account configured. After CloudFront refreshed, all six
-site files matched the build from commit `5f21344`. A fresh browser reached
+site files matched the build from commit `91b815a`. A fresh browser reached
 the Cognito sign-in form, and unsigned library and queue requests returned 401.
 
 ### 2026-12-04 — Center normal speed on the playback slider
@@ -825,6 +825,46 @@ The owner usually slows papers down. Give the slower and faster settings equal
 space on the track, with 0.5× at the left, 1× in the middle, and 2.5× at the
 right. Each half is linear. Dragging, arrow keys, and the − and + buttons select
 rates in 0.05× increments. The device stores the selected playback rate.
+
+### 2026-12-07 — Publish the repository and accept outside contributions
+
+The GitHub repository `vox-moderata` becomes public under the MIT license, and
+people other than the owner may contribute changes. The product, its audience,
+and its non-goals do not change.
+
+- **What is public.** Source code, tests, documentation, this decision log, the
+  research notes, and the infrastructure code: stack definitions, IAM policy
+  shapes, and the setup and deployment scripts.
+- **What stays private.** Credentials, the AWS account ID, resource IDs and stack
+  outputs, the live site and sign-in addresses, and anything that identifies a
+  reader stay in ignored files on the owner's computer (`.aws/`), as before. Docs
+  and tests use placeholder IDs and generic reader labels such as `R1`.
+- **Who deploys.** Deployment still runs only from the owner's computer with the
+  builder role, so nothing merged reaches AWS until the owner deploys it.
+  Contributors other than the owner propose changes as pull requests, which the
+  owner reviews and merges.
+
+Reasons: the owner wants the work visible and credited, and an outside
+contributor has offered to help. The repository already kept credentials and
+deployment settings out of version control, so publishing it exposes nothing
+needed to operate or pay for the hosted reader. MIT keeps the copyright notice
+with every copy and suits the dependencies, which are all permissively
+licensed; under GitHub's terms, contributions are made under the same license.
+
+Alternatives considered: a public application repository with a separate private
+infrastructure repository (the infrastructure code holds no secrets and changes
+routinely span both, so a split adds coordination without protecting anything);
+keeping the repository private and adding collaborators (no public credit);
+Apache-2.0 (its patent grant and explicit contribution terms are not needed
+here); AGPL-3.0 (it would discourage reuse to prevent closed hosted copies, which
+is not a concern).
+
+Consequences: contributors need no AWS access; deployment and paid Polly tests
+remain the owner's. Any future automated deployment from GitHub must restrict
+the AWS role's trust policy to this repository's `main` branch and must not
+expose secrets to workflows run for pull requests from forks. The repository's
+privacy rule now covers any detail that identifies a reader, not only email
+addresses.
 
 ## Open
 

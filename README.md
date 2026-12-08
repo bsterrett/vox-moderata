@@ -1,8 +1,9 @@
 # TTS reading companion
 
-This repository is the starting point for a mobile-first web app that helps people
-understand scientific papers and other dense material by combining speech with
-reader-controlled pacing and the original document's structure and visuals.
+This repository is an early, working prototype of a mobile-first web app that
+helps people understand scientific papers and other dense material by combining
+speech with reader-controlled pacing and the original document's structure and
+visuals.
 
 The local folder is labelled `TTS` and the GitHub repository is named
 `vox-moderata`; no product name has been chosen.
@@ -246,6 +247,15 @@ Each synthesized run contains:
 
 `prepare-narration-sample` also writes a no-audio before-and-after review to
 `runs/narration-preparation/review.html`.
+
+## Contributing
+
+Contributions are welcome as pull requests. [`AGENTS.md`](AGENTS.md) holds the
+project's working rules and [`docs/decisions.md`](docs/decisions.md) the
+decisions behind them. No AWS access is needed: the local spike runs without
+it, and only the owner deploys the hosted reader or runs paid Polly tests. Keep
+credentials, AWS account and resource IDs, live addresses, and anything that
+identifies a reader out of commits.
 
 ## License
 

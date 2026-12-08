@@ -109,8 +109,13 @@ should not change without a decision-log entry.
   by a bundle; it can change while the source version stays the same.
 - **Progress revision:** a server-issued version used to reject stale position
   writes from another device. It is separate from the document's versions.
-- **Owner:** the project owner: the primary reader, the administrator, and the
-  one who pays. Only the owner approves speech above a limit.
+- **Owner:** the project owner: the primary reader, the administrator, the one
+  who pays, and the only one who deploys. Only the owner approves speech above a
+  limit.
+- **Contributor:** anyone other than the owner who proposes changes to the
+  public repository (since 2026-12-07), as pull requests that the owner reviews
+  and merges. Contributing gives no access to the hosted reader or the AWS
+  account.
 - **Invited reader:** someone the owner gave a login to the hosted reader (since
   2026-11-18), identified by their Cognito user ID and, in exports, a short label
   such as `R1`. "Reader" alone means anyone using the reader, the owner included.

@@ -24,7 +24,8 @@ The primary audience is the project owner: one English-speaking reader on their
 own Android phone and computer. Since 2026-11-18 the owner can also invite readers
 to try the hosted reader and give feedback, starting with one friend. Invited
 readers get the same features, with their own library, positions, notes, and
-spending limits; nothing else is built for them yet.
+spending limits; nothing else is built for them yet. Since 2026-12-07 the source
+is public and open to contributors; contributing does not change this audience.
 
 - **Eyes-free first.** The main situation is listening with the phone locked or in
   a pocket. The screen is for optional inspection: the reader should be able to
