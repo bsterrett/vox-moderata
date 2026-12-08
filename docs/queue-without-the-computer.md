@@ -1,0 +1,293 @@
+# Process the queue without the owner's computer (proposal)
+
+Status: proposal, 2026-12-08, drafted at the owner's request. One choice is made:
+the owner chose OpenAI's GPT-6 Luna, through Amazon Bedrock, for the AI step that
+writes each queued source's narration policy (2026-12-08). The remaining choices
+are listed at the end. When they are settled, a decision-log entry records them
+and narrows “Queue sources from the reader and process them on the owner's
+computer” (2026-11-17), which names Claude Sonnet for this step, and the Open item
+on which AI model produces narration aids. The glossary's *Processing queue*,
+*Queue worker*, and *Document policy* entries change to match.
+
+## Why
+
+A link queued from the reader waits until someone runs `dense-reader
+process-queue` on the owner's computer; while the computer is off, nothing is
+prepared. The computer also holds the only copy of the Polly spend ledger, the
+only way to approve an invited reader's source above a limit, and the AWS and
+Claude sign-ins the worker uses.
+
+The goal: a queued source is prepared, voiced, and published within minutes
+whether or not the computer is on, without storing new long-lived secrets.
+
+Out of scope: deployment, which stays on the owner's computer (decision
+2026-12-07); hand-prepared documents; the local research tools (the Zira voice,
+`serve`, the comparison pages, and `ocr-images`); and comparing other models for
+the AI step, which is later evaluation work.
+
+## What the queue worker depends on today
+
+| Step | How it runs on the computer | Needed in the cloud? |
+| --- | --- | --- |
+| Capture | `httpx` inside `network_guard.public_only()`, then trafilatura and BeautifulSoup. A page that needs a live browser stops for manual review. | Yes; no browser |
+| PDF conversion | Docling, which brings torch, torchvision, and transformers (about 0.5 GB of torch and 0.5 GB of downloaded models here) | Only for PDF sources |
+| Narration policy | The `claude` command, signed in with the owner's Claude plan, Sonnet, no tools | Yes |
+| Spend check | `runs/polly-spend-ledger.jsonl` | Yes |
+| Synthesis | Polly through the builder role, whose source key is on the computer | Yes |
+| Section tracks, player, bundle | Plain Python | Yes; already portable |
+| Publication | S3 through the builder role | Yes |
+| Approval above a limit | `process-queue --approve`, the only way for an invited reader's source | Sometimes |
+| Owner and reader IDs | The ignored `.aws/dense-reader-hosting.json` | Yes |
+
+Measured so far:
+
+- Synthesis is quick. Polly requests for the 548-sentence queued arXiv paper
+  spanned about 90 seconds, and for the 266-sentence Hidden Messages paper about
+  55 seconds (spend ledger timestamps).
+- Claude's policy took about 10 seconds and reported USD 0.05–0.07 per document
+  (decision log, 2026-11-17 and 2026-11-18).
+- Both sources queued so far were HTML: one arXiv HTML paper and one web page. No
+  queued source has needed PDF conversion yet.
+- Docling's time and memory on a cloud CPU have not been measured.
+
+## Recommendation
+
+Run the queue worker as a second Lambda function in the `dense-reader-dev` stack,
+in three stages. Each stage is useful on its own, and the computer stays a working
+fallback throughout: both workers claim items with the same conditional write, so
+they never process the same source at once.
+
+### Stage 1: shared state, approvals, and the AI step
+
+No new compute; the computer still processes the queue, but no longer holds the
+only ledger, the only way to approve, or a model sign-in.
+
+1. **Spend ledger in the state table.** Each Polly request becomes an item keyed
+   by the paying document or queue item and the unit's synthesis hash, so a retry
+   is not counted twice. A total item holds the running sum and the overall
+   allowance. Before requesting speech, a worker reserves the document's estimate
+   with a conditional write on the total, so two workers cannot pass the allowance
+   between them; a run that stops early releases what it did not use. The
+   current file's entries are imported once, and hand runs of
+   `synthesize-polly-run` use the same ledger. Keys in the `QUEUE` partition (for
+   example `sk = "LEDGER#TOTAL"` and `"LEDGER#REQ#<id>#<hash>"`) need no change to
+   the builder's permissions, as the migration receipt already showed; a
+   partition of its own is tidier but needs an administrator policy update.
+   Raising the allowance becomes one write to the total: a command at first,
+   later perhaps a control in the reader.
+2. **Owner approval in the reader for any reader's source.** Today
+   `GET /queue` returns only the caller's own items
+   ([api.py](../src/dense_reader/hosting/api.py)), so the owner cannot see an
+   invited reader's source waiting for approval. The owner's view adds those
+   items, and `PATCH /queue/{itemId}` accepts the owner's approval for them.
+   Invited readers still see and change only their own.
+3. **The AI step through Bedrock, on the computer too.** `process-queue` writes
+   policies with GPT-6 Luna through the adapter described in “The AI step” below,
+   so the `claude` command and its sign-in are no longer needed. This needs the
+   builder role to gain the same Bedrock grant as the worker, an administrator
+   change. Both workers then use the same model, so a policy does not depend on
+   which machine prepared the source.
+
+### Stage 2: a cloud worker for web pages and arXiv HTML
+
+- **Function.** Python 3.12, packaged as a zip like the API (no container), with
+  only the capture, extraction, segmentation, preparation, synthesis, track, and
+  bundle modules and their dependencies (httpx, BeautifulSoup, lxml, trafilatura,
+  pysbd, and a pinned boto3 rather than the runtime's copy). `cli.py` imports
+  Docling, Playwright, RapidOCR, and the SAPI adapter at the top, so
+  `ingest_html` first moves into a module of its own. A few GB of memory, the
+  15-minute maximum timeout, and reserved concurrency of one, so sources are
+  processed one at a time as today.
+- **Trigger.** An EventBridge schedule every five minutes runs one pass of
+  `process_queue(once=True)`. A pass that finds nothing ends within a second or
+  two. A claim older than two hours is taken over, as now. Starting instantly
+  from a DynamoDB stream is the alternative if a five-minute wait proves
+  annoying; it needs the table's stream turned on and an event-source mapping,
+  which means more permissions.
+- **AI step.** The same Bedrock adapter as the computer uses from stage 1, with
+  the worker's own role.
+- **Working files.** The run folder lives on the function's temporary disk. The
+  capture, policy, preparation report, prepared document, and audio are then
+  copied to a private `work/<item id>/` prefix in the content bucket, so a
+  failure can be diagnosed, a retry reuses audio already paid for, and a source
+  can be re-extracted without fetching it again, as `runs/queue/` allows today. A
+  lifecycle rule deletes them after a set time (proposed: 180 days).
+- **Settings.** The owner's and invited readers' IDs reach the worker from the
+  stack parameters the API already uses (`OwnerSub`, `ReaderSubs`), and the
+  content bucket's name from an environment variable, since the worker cannot
+  read stack outputs. Per-document limits stay as defaults in code; the overall
+  allowance lives in the ledger total.
+- **What it leaves for the computer.** A PDF source is released with a message
+  such as “PDFs are prepared on the owner's computer” and a field the cloud worker
+  skips; `process-queue` on the computer picks it up as today. Pages that need a
+  live browser still stop for manual review.
+- **Network guard.** Unchanged. Outside a VPC, Lambda has no home network to
+  protect, but loopback (where Lambda's own runtime interface listens) and
+  link-local addresses must stay refused.
+
+### Stage 3, only if PDFs become common: PDFs in the cloud
+
+Docling with CPU-only torch and its models comes to roughly 1–2 GB, beyond a zip
+package's 250 MB limit, so it needs a Lambda container image (up to 10 GB) and an
+ECR repository and image build, all outside every role's current scope. Before
+choosing this, measure Docling's time and memory on the 25-page corpus PDF on a
+Linux CPU. If it does not fit in 15 minutes and 10 GB of memory, Fargate is next,
+with more infrastructure again.
+
+## The AI step: GPT-6 Luna through Amazon Bedrock
+
+The step itself does not change. It writes each queued source's narration policy:
+which sections to announce and skip, and a spoken reading for every LaTeX
+expression. The prompt, the answer's JSON schema, and the validation in
+[policy_writer.py](../src/dense_reader/policy_writer.py) stay as they are, and the
+readings stay labelled as AI-generated. The model still sees only the document's
+title, its headings with the opening words under each, and its LaTeX expressions.
+Only the call changes: `write_policy` already accepts the function that asks the
+model (`ask`), so a Bedrock implementation replaces the one that runs the `claude`
+command. The model ID is a setting, not code, and the policy's `reading_author`
+records the model that wrote it.
+
+What Bedrock's model card for GPT-6 Luna says, as of 2026-12-08:
+
+- **Model and Region.** Called through the US cross-Region inference profile
+  `us.openai.gpt-6-luna` on the `bedrock-runtime` endpoint; the base model ID
+  cannot be called in-Region there. `us-west-2` can use the US profile, which
+  may serve a request from `us-east-1`, `us-east-2`, or `us-west-2`.
+- **API.** `bedrock-runtime` offers Converse, InvokeModel, and OpenAI-compatible
+  Chat Completions and Responses. The card's examples use the OpenAI SDK with a
+  long-term Bedrock API key. The proposal uses Converse through boto3 instead,
+  which signs requests with the worker's IAM role, so no key is stored.
+- **Structured output.** Supported without streaming: in Converse,
+  `outputConfig.textFormat` set to `json_schema` with strict mode. The schema
+  must be an object with every field required and `additionalProperties` false,
+  which the existing schemas already are. The adapter treats a refusal or an
+  incomplete answer as a failed request, as it treats an unstructured answer now.
+- **Reasoning effort.** `none` through `max`; the default is `medium`. The
+  adapter sets it explicitly so it is visible.
+- **Permissions.** `bedrock:InvokeModel` on the inference profile and on the
+  account's default Bedrock project, as the card lists them. The card also names
+  an AWS Marketplace product and licence; an administrator may need to accept it
+  once when the model is first used.
+- **Price.** USD 0.11 per million input tokens and USD 0.55 per million output
+  tokens on the US profile, for requests up to 272,000 input tokens. A policy
+  request is small; even 20,000 input and 10,000 output tokens, reasoning
+  included, cost under one cent.
+
+The card does not say whether OpenAI receives the request content, or how long
+anything is retained. Check Bedrock's terms for this model before invited readers'
+sources are sent to it; see “Privacy and visibility”.
+
+## Permissions
+
+An administrator creates these in a CloudShell session, as with the existing
+roles; the application stack still contains no IAM resources.
+
+- **New `DenseReaderQueueWorkerRole`,** trusted by Lambda:
+  - DynamoDB `Query`, `GetItem`, and `PutItem` on the state table, only for the
+    `QUEUE` partition (`dynamodb:LeadingKeys`);
+  - S3 reads and writes on the content bucket's bundle, catalog, and `work/`
+    prefixes, matching what publication uses today;
+  - `polly:SynthesizeSpeech` in `us-west-2`;
+  - `bedrock:InvokeModel` on the GPT-6 Luna US inference profile and the other
+    resources the model card lists;
+  - log writes to its own log group.
+
+  No IAM, CloudFormation, deletion, or other buckets.
+- **Deployment role:** may pass the worker role to Lambda only, and manages the
+  second function and its schedule by exact name.
+- **Builder role:** gains the same Bedrock grant (stage 1). Otherwise unchanged
+  if the ledger stays in the `QUEUE` partition; the worker's package goes under
+  `releases/`, like the API's. Until now, model invocation was outside every
+  role's scope ([aws-builder-role.md](aws-builder-role.md)); that document
+  changes to match.
+
+Budget alerts should include Bedrock. IAM still cannot cap spending in dollars;
+the ledger, the per-document caps, and reserved concurrency of one bound it, as
+the ledger and caps do now.
+
+## Privacy and visibility
+
+The decision “Cloud processing is permitted but must be visible” covers this
+change, and it lists provider retention and privacy among the criteria for
+choosing a provider. Invited readers were told their documents go to AWS, Polly,
+and Claude. With this change, part of each document (its title, headings, the
+opening words under each heading, and its LaTeX expressions) goes to OpenAI's
+GPT-6 Luna through AWS instead of to Claude. The owner tells invited readers
+before their sources are processed this way, after checking Bedrock's terms for
+the model (see “The AI step”). Captures and working files are
+private reader data: they stay in the private content bucket (never the site
+bucket) and expire under the lifecycle rule. The worker's logs keep to item IDs
+and short messages, with the same short retention as the API's logs.
+
+## Cost
+
+| Item | Estimate |
+| --- | --- |
+| Worker runs | About USD 0.01 per source (a few minutes at a few GB). The five-minute schedule adds about 8,600 short runs a month, likely within Lambda's free monthly allowance. |
+| AI step (GPT-6 Luna) | Under one cent per document at the model card's prices |
+| Working files | A few MB per source; cents a month |
+| Polly | Unchanged and still capped by the ledger |
+| Stage 3, if built | About USD 0.10–0.20 a month to store a 1–2 GB image, plus longer runs |
+
+All of this is well within the USD 50/month planning target.
+
+## What still needs the computer
+
+After stage 2: deploying (by decision), PDF sources (until stage 3), pages that
+need a live browser, hand-prepared documents, the research tools, adding a reader
+(CloudShell, then the settings file and a deploy), and exporting notes.
+Unattended deployment from GitHub is a separate decision; the 2026-12-07 entry
+sets its conditions.
+
+## Alternatives considered
+
+- **A Windows scheduled task on the computer.** Runs the queue without anyone
+  typing the command and needs no new infrastructure, but only while the computer
+  is on. It is already listed as a later step needing the owner's agreement, and
+  could serve as a stopgap while stages 1 and 2 are built.
+- **GitHub Actions as the worker.** Free for a public repository, with a browser
+  and room for Docling, but a public repository's workflow logs are public, so
+  queued links and errors about readers' documents would be exposed. It would
+  also need AWS to trust workflow runs.
+- **Fargate.** No 15-minute limit, but it needs networking, an image registry,
+  and more roles, and the measured times do not need it for HTML sources.
+- **A small always-on server.** Moves the dependency to another machine to
+  maintain, at a monthly cost.
+- **A stored API key for the AI step** (the 2026-11-17 alternative assumed one).
+  The model card's own examples use a long-term Bedrock API key, and OpenAI's own
+  API would need an OpenAI key and account. Converse with the worker's IAM role
+  needs neither.
+
+## Implementation order and acceptance
+
+1. Ledger in the state table. Tests: concurrent reservations cannot pass the
+   allowance; importing the file reproduces its total; a retried request is not
+   counted twice.
+2. Owner approval in the reader. Tests: only the owner approves another reader's
+   source, and invited readers still see only their own items.
+3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer.
+   Tests: the existing policy validation tests, plus a refusal and an incomplete
+   answer treated as failures. Then one paid trial on an already-published
+   source, checked against its saved policy, before the `claude` command path is
+   removed.
+4. Worker package. Test: it builds and imports without Docling, Playwright,
+   RapidOCR, or the SAPI adapter installed.
+5. Deploy stage 2. Acceptance, with the computer off: a web page and an arXiv
+   HTML paper queued from the phone are published; the ledger total matches the
+   Polly requests; a queued PDF waits for the computer with a clear message; and
+   a forced failure leaves its working files under `work/`.
+6. Stage 3 only after Docling is measured and PDFs prove common.
+
+## Choices for the owner
+
+Settled: GPT-6 Luna through Amazon Bedrock writes the narration policy
+(2026-12-08).
+
+1. Move the queue worker into AWS, starting with stages 1 and 2?
+2. Accept that the US inference profile may handle requests in `us-east-1` and
+   `us-east-2` as well as `us-west-2`?
+3. Should the AI step's cost be recorded in the spend ledger, and count against
+   an allowance?
+4. Leave PDFs to the computer for now, or plan stage 3?
+5. Keep working files for 180 days, or for another period?
+6. Start the worker on a five-minute schedule, or instantly from a table stream?
