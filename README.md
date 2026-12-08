@@ -246,3 +246,8 @@ Each synthesized run contains:
 
 `prepare-narration-sample` also writes a no-audio before-and-after review to
 `runs/narration-preparation/review.html`.
+
+## License
+
+Released under the [MIT License](LICENSE). Contributions are accepted under the
+same license.

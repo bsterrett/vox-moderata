@@ -3,6 +3,8 @@ name = "dense-reader-spike"
 version = "0.1.0"
 description = "Research spike for structure-aware narration of dense documents"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "beautifulsoup4>=4.13,<5",
@@ -21,7 +23,7 @@ dependencies = [
 dense-reader = "dense_reader.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
