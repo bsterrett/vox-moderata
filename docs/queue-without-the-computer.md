@@ -314,7 +314,8 @@ sets its conditions.
 
 1. Ledger in the state table. Tests: concurrent charges cannot pass the
    allowance; importing the file reproduces its total; a retried request is not
-   counted twice. (Built 2026-12-08; the import into the live table follows.)
+   counted twice. (Built 2026-12-08, and the file's 977 entries, USD 1.947632,
+   imported into the live table the same day with a USD 10 allowance.)
 2. Owner approval in the reader. Tests: only the owner approves another reader's
    source, and invited readers still see only their own items. (Built
    2026-12-08; needs a deployment of the API and site.)

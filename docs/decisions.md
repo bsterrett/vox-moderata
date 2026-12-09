@@ -952,6 +952,12 @@ Consequences:
   starting with one friend” (2026-11-18), and settles the Open item on when to
   run the processing queue on a schedule.
 
+Update 2026-12-08: stage 1's first two steps are built. The spend ledger is in
+the state table, and the ledger file's 977 entries (USD 1.947632) were imported
+with a USD 10 allowance; each request is now charged before it is made instead
+of reserving a document's estimate. Owner approval of any reader's source in the
+reader takes effect once the API and site are deployed.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
