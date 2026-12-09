@@ -1,13 +1,10 @@
 # Process the queue without the owner's computer (proposal)
 
-Status: proposal, 2026-12-08, drafted at the owner's request. One choice is made:
-the owner chose OpenAI's GPT-6 Luna, through Amazon Bedrock, for the AI step that
-writes each queued source's narration policy (2026-12-08). The remaining choices
-are listed at the end. When they are settled, a decision-log entry records them
-and narrows “Queue sources from the reader and process them on the owner's
-computer” (2026-11-17), which names Claude Sonnet for this step, and the Open item
-on which AI model produces narration aids. The glossary's *Processing queue*,
-*Queue worker*, and *Document policy* entries change to match.
+Status: accepted by the owner on 2026-12-08, except how the cloud worker is
+started, which is still open (see “Choices”). The decision log records it as
+“Move the processing queue into AWS, with GPT-6 Luna writing narration
+policies”. The glossary's *Processing queue*, *Queue worker*, and *Document
+policy* entries change as each stage lands.
 
 ## Why
 
@@ -89,7 +86,11 @@ only ledger, the only way to approve, or a model sign-in.
    the builder's permissions, as the migration receipt already showed; a
    partition of its own is tidier but needs an administrator policy update.
    Raising the allowance becomes one write to the total: a command at first,
-   later perhaps a control in the reader.
+   later perhaps a control in the reader. Each AI request is recorded the same
+   way once it returns, with its cost from the reported token counts at the
+   model's price (a setting). It counts toward the paying item's cost, and so
+   toward the per-document limit and an invited reader's total, and toward the
+   overall allowance; no request is made once the allowance is used up.
 2. **Owner approval in the reader for any reader's source.** Today
    `GET /queue` returns only the caller's own items
    ([api.py](../src/dense_reader/hosting/api.py)), so the owner cannot see an
@@ -148,14 +149,17 @@ only ledger, the only way to approve, or a model sign-in.
   protect, but loopback (where Lambda's own runtime interface listens) and
   link-local addresses must stay refused.
 
-### Stage 3, only if PDFs become common: PDFs in the cloud
+### Stage 3: PDFs in the cloud
 
-Docling with CPU-only torch and its models comes to roughly 1–2 GB, beyond a zip
-package's 250 MB limit, so it needs a Lambda container image (up to 10 GB) and an
-ECR repository and image build, all outside every role's current scope. Before
-choosing this, measure Docling's time and memory on the 25-page corpus PDF on a
-Linux CPU. If it does not fit in 15 minutes and 10 GB of memory, Fargate is next,
-with more infrastructure again.
+Planned (owner's choice, 2026-12-08), after stage 2. Docling with CPU-only torch
+and its models comes to roughly 1–2 GB, beyond a zip package's 250 MB limit, so it
+needs a Lambda container image (up to 10 GB) and an ECR repository and image
+build, all outside every role's current scope. The first step is measuring
+Docling's time and memory on the 25-page corpus PDF on a Linux CPU. If it fits in
+15 minutes and 10 GB of memory, PDFs run in a container image of the same worker;
+if not, Fargate is next, with more infrastructure again. Where the image is built
+(the owner's computer, which would need Docker, or a build service in AWS) is
+settled with the measurement, consistent with deployment staying on the computer.
 
 ## The AI step: GPT-6 Luna through Amazon Bedrock
 
@@ -250,7 +254,7 @@ and short messages, with the same short retention as the API's logs.
 | Item | Estimate |
 | --- | --- |
 | Worker runs | About USD 0.01 per source (a few minutes at a few GB). The five-minute schedule adds about 8,600 short runs a month, likely within Lambda's free monthly allowance. |
-| AI step (GPT-6 Luna) | Under one cent per document at the model card's prices |
+| AI step (GPT-6 Luna) | Under one cent per document at the model card's prices; recorded in the ledger and counted against the allowance |
 | Working files | A few MB per source; cents a month |
 | Polly | Unchanged and still capped by the ledger |
 | Stage 3, if built | About USD 0.10–0.20 a month to store a 1–2 GB image, plus longer runs |
@@ -306,18 +310,21 @@ sets its conditions.
    role permits voice discovery, measure peak `/tmp` use against 4,096 MiB,
    check that a pass in a warm function finds no earlier run's files in `/tmp`,
    and verify that a superseded claim cannot publish.
-6. Stage 3 only after Docling is measured and PDFs prove common.
+6. Stage 3. First measure Docling on the 25-page corpus PDF on a Linux CPU, then
+   build the container image or Fargate task the measurement calls for.
+   Acceptance, with the computer off: a queued arXiv PDF and a PDF link are
+   published, within the same spending checks as HTML sources.
 
-## Choices for the owner
+## Choices
 
-Settled: GPT-6 Luna through Amazon Bedrock writes the narration policy
-(2026-12-08).
+Settled by the owner on 2026-12-08:
 
-1. Move the queue worker into AWS, starting with stages 1 and 2?
-2. Accept that the US inference profile may handle requests in `us-east-1` and
-   `us-east-2` as well as `us-west-2`?
-3. Should the AI step's cost be recorded in the spend ledger, and count against
-   an allowance?
-4. Leave PDFs to the computer for now, or plan stage 3?
-5. Keep working files for 180 days, or for another period?
-6. Start the worker on a five-minute schedule, or instantly from a table stream?
+- GPT-6 Luna through Amazon Bedrock writes the narration policy.
+- The queue worker moves into AWS, starting with stages 1 and 2.
+- Requests may be served in `us-east-1` and `us-east-2` as well as `us-west-2`.
+- The AI step's cost goes into the spend ledger and counts against the allowance.
+- Stage 3 is planned, starting with the Docling measurement.
+- Working files are kept for 180 days to start.
+
+Open: how the cloud worker is started — every five minutes, at once when a
+source is queued, or both.

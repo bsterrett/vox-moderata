@@ -700,6 +700,11 @@ with one friend”: each reader sees only their own queue, invited readers have
 their own limits, only the owner approves, a source another reader already has
 is shared instead of prepared again, and the overall Polly allowance is USD 10.)
 
+(Narrowed on 2026-12-08 by “Move the processing queue into AWS, with GPT-6 Luna
+writing narration policies”: processing moves into AWS in stages, and OpenAI's
+GPT-6 Luna through Amazon Bedrock replaces Claude Sonnet for the narration
+policy.)
+
 Update 2026-11-18: the first source queued from the phone, arXiv 2410.03768
 (“Hidden in Plain Text”), was captured from arXiv's HTML version and published as
 `arxiv-2410-03768`: 548 of 690 units narrated, about 56 minutes, USD 0.91 of
@@ -825,6 +830,11 @@ place with one invited account configured. After CloudFront refreshed, all six
 site files matched the build from commit `91b815a`. A fresh browser reached
 the Cognito sign-in form, and unsigned library and queue requests returned 401.
 
+(Narrowed on 2026-12-08 by “Move the processing queue into AWS, with GPT-6 Luna
+writing narration policies”: before an invited reader's sources are processed
+with GPT-6 Luna, the owner tells that reader their documents go to OpenAI's model
+through AWS instead of to Claude.)
+
 ### 2026-12-04 — Center normal speed on the playback slider
 
 The owner usually slows papers down. Give the slower and faster settings equal
@@ -872,6 +882,69 @@ expose secrets to workflows run for pull requests from forks. The repository's
 privacy rule now covers any detail that identifies a reader, not only email
 addresses.
 
+### 2026-12-08 — Move the processing queue into AWS, with GPT-6 Luna writing narration policies
+
+The owner accepted the proposal in
+[`queue-without-the-computer.md`](queue-without-the-computer.md), except how the
+cloud worker is started, which stays open. The owner chose:
+
+- **The queue moves into AWS in stages.** Stage 1 moves the spend ledger into
+  the state table, lets the owner approve any reader's source in the reader, and
+  switches the narration policy to the new model, while the computer still runs
+  the worker. Stage 2 adds a second Lambda function that processes web pages and
+  arXiv HTML papers whether or not the computer is on. Stage 3, PDF conversion
+  in the cloud, is planned rather than waiting for PDFs to become common; it
+  starts by measuring Docling's time and memory on a Linux CPU, which decides
+  between a Lambda container image and Fargate. Until a stage is deployed, the
+  computer keeps doing that part.
+- **GPT-6 Luna through Amazon Bedrock writes narration policies.** OpenAI's
+  GPT-6 Luna, called through Bedrock's Converse API with the caller's IAM role,
+  replaces Claude Sonnet and the `claude` command; no API key is stored. The
+  model sees what Claude saw: the title, the headings with the opening words
+  under each, and the LaTeX expressions. Whether a cheaper model is good enough
+  is later evaluation work.
+- **US cross-Region inference is accepted.** Requests use the US inference
+  profile, so a request from `us-west-2` may be served in `us-east-1` or
+  `us-east-2`.
+- **The AI step's cost is recorded and limited.** Each model request is recorded
+  in the spend ledger with its cost and counts against the same allowance and
+  per-document limits as speech.
+- **Working files are kept for 180 days to start.** The cloud worker's captures,
+  policies, prepared documents, and audio go under a private `work/` prefix in
+  the content bucket and expire after 180 days.
+
+Reasons: the owner wants queued sources prepared while the computer is off, and
+the measured HTML runs fit within Lambda's 15 minutes. The narration policy does
+not depend on a particular model, and the owner's experience favours GPT-6 Luna
+for it. Bedrock keeps the model's cost on the AWS bill and its access in IAM
+roles, and at the model card's prices a policy costs under one cent. Planning
+stage 3 now removes the last routine reason a queued source waits for the
+computer.
+
+Alternatives considered: a Windows scheduled task on the computer, GitHub
+Actions (a public repository's workflow logs would expose queued links), Fargate
+for every source, an always-on server, and a stored API key, all described in the
+proposal; Claude through Bedrock (the owner prefers GPT-6 Luna for this step);
+and leaving PDFs to the computer until they prove common.
+
+Consequences:
+
+- An administrator, in CloudShell, gives the builder role `bedrock:InvokeModel`
+  for the GPT-6 Luna profile and accepts the model's Marketplace terms if Bedrock
+  asks. Before stage 2 come the worker role and the deployment role's right to
+  pass it and manage the second function and its schedule; before stage 3, an
+  image repository and an image build.
+- Before an invited reader's sources go to GPT-6 Luna, the owner checks
+  Bedrock's terms for whether OpenAI receives or keeps request content, and
+  tells that reader.
+- The README, the glossary's *Processing queue*, *Queue worker*, and *Document
+  policy* entries, and [`aws-builder-role.md`](aws-builder-role.md) change as
+  each stage lands, since they describe what runs today.
+- This narrows “Queue sources from the reader and process them on the owner's
+  computer” (2026-11-17) and “Let invited readers use the hosted reader,
+  starting with one friend” (2026-11-18). The Open item on when to run the queue
+  on a schedule becomes how the cloud worker is started.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is
@@ -890,8 +963,8 @@ addresses.
   invited readers have USD 2 per document and USD 5 in total, since 2026-11-18)
 - Storage and synchronization mechanisms, including conflict handling
   (settled provisionally on 2026-11-15; kept per reader since 2026-11-18)
-- When to run the processing queue on a schedule (deferred until a first source
-  from an invited reader has been processed by hand)
+- How the cloud queue worker is started: on a schedule, at once when a source is
+  queued, or both (the rest of the move into AWS was decided on 2026-12-08)
 - Whether quotations normally use subtle semantic/prosody cues or explicit
   “quote/end quote” cues
 - Detailed narration policies for equations, code, and figure references
@@ -903,6 +976,8 @@ addresses.
   length is not yet known) and what the announcement says
 - Which AI model produces narration aids, when it runs, and how its output is
   reviewed (settled for the Hidden Messages spike; queued documents use Claude
-  Sonnet without review, provisionally, since 2026-11-17)
+  Sonnet without review, provisionally, since 2026-11-17, and move to GPT-6 Luna
+  through Amazon Bedrock under the 2026-12-08 decision; whether a cheaper model
+  is good enough awaits evaluation)
 - Whether blocks and prepared narration share one disposition field (see
   [`glossary.md`](glossary.md))
