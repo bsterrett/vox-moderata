@@ -22,8 +22,8 @@ CONDITIONS = {
         current["status"] == values[":queued"]
         or (current["status"] == values[":processing"] and str(current.get("claimed_at", "")) < values[":stale"])
     ),
-    "#s = :processing AND claimed_by = :me": lambda current, values: current is not None
-    and current["status"] == values[":processing"] and current.get("claimed_by") == values[":me"],
+    "#s = :processing AND claim_token = :token": lambda current, values: current is not None
+    and current["status"] == values[":processing"] and current.get("claim_token") == values[":token"],
 }
 NAMES = {None: None, "#s": "status", "#digest": "digest"}
 

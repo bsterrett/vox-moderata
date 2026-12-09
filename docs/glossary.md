@@ -134,6 +134,8 @@ should not change without a decision-log entry.
   recorded at cutover so later edits and deletions stay with the reader.
 - **Queue worker:** `dense-reader process-queue`, run on the owner's computer,
   which claims and processes queue items, fetching only public addresses.
+- **Claim token:** a unique value on each queue claim. Progress writes require
+  the current token, so a run whose claim was taken over cannot save results.
 - **Document policy (narration policy file):** the per-document rules for which
   sections are announced and skipped and how LaTeX is read aloud. Reviewed by hand
   for the Hidden Messages paper; written by Claude for queued sources.

@@ -96,10 +96,12 @@ the owner's computer”).
   and a link already waiting is not added twice.
 - **Worker:** `dense-reader process-queue` on the owner's computer claims the
   oldest waiting item with a conditional write (a claim older than two hours can
-  be taken over), then captures, has Claude write the narration policy, prepares
-  narration, checks the Polly estimate against the per-document cap and the
-  allowance, synthesizes, builds section tracks, and publishes. Working files stay
-  in `runs/queue/<item id>/`.
+  be taken over). Each claim has a unique token; progress writes require it, so
+  a superseded run cannot continue after a failed write. Progress writes also
+  renew the two-hour stale-claim clock. The worker then captures, has Claude
+  write the narration policy, prepares narration, checks the Polly estimate
+  against the per-document cap and allowance, synthesizes, builds section tracks,
+  and publishes. Working files stay in `runs/queue/<item id>/`.
 - **Permissions:** the builder role may put items only in the `QUEUE` partition;
   the runtime role already reads and writes the table.
 

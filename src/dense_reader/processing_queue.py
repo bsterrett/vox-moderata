@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -60,6 +61,7 @@ class QueueSettings:
     voice: str = "Joanna"
     region: str = "us-west-2"
     model: str = "sonnet"
+    policy_provider: str | None = None  # None preserves the current Claude attribution
     # Invited readers (anyone but the owner): a per-document limit and a total,
     # counted from the estimates of their published sources (decision 2026-11-18).
     owner_sub: str = ""
@@ -82,6 +84,10 @@ class NeedsApproval(Exception):
 
 class QueueFailure(RuntimeError):
     pass
+
+
+class LostClaim(QueueFailure):
+    """Another worker took over this queue item."""
 
 
 def _now() -> datetime:
@@ -132,7 +138,8 @@ def claim_next(table, worker: str, now: datetime | None = None) -> dict | None:
         abandoned = item["status"] == "processing" and str(item.get("claimed_at", "")) < stale
         if not (waiting or abandoned):
             continue
-        claimed = {**item, "status": "processing", "claimed_by": worker, "claimed_at": _iso(now),
+        claimed = {**item, "status": "processing", "claimed_by": worker,
+                   "claim_token": uuid.uuid4().hex, "claimed_at": _iso(now),
                    "updated_at": _iso(now), "message": "Starting"}
         try:
             table.put_item(
@@ -151,14 +158,22 @@ def claim_next(table, worker: str, now: datetime | None = None) -> dict | None:
 
 def record(table, item: dict, **changes) -> dict:
     """Save progress on a claimed source; refused if another run has taken it over."""
-    updated = {**item, **{name: _stored(value) for name, value in changes.items()}, "updated_at": _iso(_now())}
+    now = _iso(_now())
+    updated = {**item, **{name: _stored(value) for name, value in changes.items()}, "updated_at": now}
+    if updated["status"] == "processing":
+        updated["claimed_at"] = now  # each progress write renews the stale-claim clock
     updated = {name: value for name, value in updated.items() if value is not None}
-    table.put_item(
-        Item=updated,
-        ConditionExpression="#s = :processing AND claimed_by = :me",
-        ExpressionAttributeNames={"#s": "status"},
-        ExpressionAttributeValues={":processing": "processing", ":me": item["claimed_by"]},
-    )
+    try:
+        table.put_item(
+            Item=updated,
+            ConditionExpression="#s = :processing AND claim_token = :token",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":processing": "processing", ":token": item["claim_token"]},
+        )
+    except Exception as error:  # noqa: BLE001 - boto3 raises ClientError subclasses
+        if _conditional_failed(error):
+            raise LostClaim(f"Queue claim for {item['id']} was taken over") from error
+        raise
     return updated
 
 
@@ -367,12 +382,23 @@ def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once
                 if prior:
                     changes["prior_speech_usd"] = prior
                     changes["message"] += f"; an earlier attempt used about ${prior:.2f}"
+        except LostClaim:
+            log("  Claim was taken over; leaving the item to the new worker")
+            if once:
+                return processed
+            continue
         except NeedsApproval as wait:
             changes = {"status": "needs_approval", "estimate_usd": wait.estimate_usd,
                        "message": _approval_message(wait, current, settings)}
         except Exception as error:  # noqa: BLE001 - every failure is reported on the item
             changes = {"status": "failed", "message": _short(error)}
-        current = record(table, current, **changes)
+        try:
+            current = record(table, current, **changes)
+        except LostClaim:
+            log("  Claim was taken over before the result could be saved")
+            if once:
+                return processed
+            continue
         log(f"  {current['status']}: {current.get('message', '')}")
         processed += 1
         if once:
@@ -401,7 +427,8 @@ class Pipeline:
     def write_policy(self, document: SpikeDocument, *, fragments=None, include_skip: bool = True):
         from .policy_writer import write_policy
 
-        return write_policy(document, model=self.settings.model, fragments=fragments, include_skip=include_skip)
+        return write_policy(document, model=self.settings.model, provider=self.settings.policy_provider,
+                            fragments=fragments, include_skip=include_skip)
 
     def estimate(self, document: SpikeDocument, run_dir: Path) -> tuple[int, float, float]:
         plan = plan_polly_document(document, run_dir, region=self.settings.region, voice=self.settings.voice)

@@ -54,8 +54,15 @@ Measured so far:
 
 Run the queue worker as a second Lambda function in the `dense-reader-dev` stack,
 in three stages. Each stage is useful on its own, and the computer stays a working
-fallback throughout: both workers claim items with the same conditional write, so
-they never process the same source at once.
+fallback throughout. Both workers use a conditional claim with a unique token.
+Progress writes, including the step immediately before publication, require that
+token and renew the stale-claim clock, so a superseded worker cannot continue
+after it sees a lost claim. A claim older than two hours can still be taken over
+while the first worker is active; an already-running fetch or speech request
+cannot be undone. Before both workers run together, renew active claims during
+long steps and fence publication after takeover. Test a takeover during capture,
+synthesis, and publication rather than
+assuming the initial claim gives exactly-once processing.
 
 ### Stage 1: shared state, approvals, and the AI step
 
@@ -96,8 +103,10 @@ only ledger, the only way to approve, or a model sign-in.
   pysbd, and a pinned boto3 rather than the runtime's copy). `cli.py` imports
   Docling, Playwright, RapidOCR, and the SAPI adapter at the top, so
   `ingest_html` first moves into a module of its own. A few GB of memory, the
-  15-minute maximum timeout, and reserved concurrency of one, so sources are
-  processed one at a time as today.
+  15-minute maximum timeout, 4,096 MiB of `/tmp` ephemeral storage, and reserved
+  concurrency of one, so cloud invocations process one source at a time. An
+  existing 56-minute paper's local queue run uses about 399 MiB; larger sources
+  and temporary track files need more room than Lambda's 512 MiB default.
 - **Trigger.** An EventBridge schedule every five minutes runs one pass of
   `process_queue(once=True)`. A pass that finds nothing ends within a second or
   two. A claim older than two hours is taken over, as now. Starting instantly
@@ -111,7 +120,9 @@ only ledger, the only way to approve, or a model sign-in.
   copied to a private `work/<item id>/` prefix in the content bucket, so a
   failure can be diagnosed, a retry reuses audio already paid for, and a source
   can be re-extracted without fetching it again, as `runs/queue/` allows today. A
-  lifecycle rule deletes them after a set time (proposed: 180 days).
+  lifecycle rule deletes them after a set time (proposed: 180 days). Measure peak
+  `/tmp` use on a larger source before deployment, and fail clearly if the run
+  cannot fit the configured limit.
 - **Settings.** The owner's and invited readers' IDs reach the worker from the
   stack parameters the API already uses (`OwnerSub`, `ReaderSubs`), and the
   content bucket's name from an environment variable, since the worker cannot
@@ -142,10 +153,11 @@ expression. The prompt, the answer's JSON schema, and the validation in
 [policy_writer.py](../src/dense_reader/policy_writer.py) stay as they are, and the
 readings stay labelled as AI-generated. The model still sees only the document's
 title, its headings with the opening words under each, and its LaTeX expressions.
-Only the call changes: `write_policy` already accepts the function that asks the
+The model call changes: `write_policy` already accepts the function that asks the
 model (`ask`), so a Bedrock implementation replaces the one that runs the `claude`
-command. The model ID is a setting, not code, and the policy's `reading_author`
-records the model that wrote it.
+command. The model ID and policy provider are settings. The adapter passes both
+to `write_policy`, so its description and `reading_author` name OpenAI through
+Amazon Bedrock rather than Claude.
 
 What Bedrock's model card for GPT-6 Luna says, as of 2026-12-08:
 
@@ -187,7 +199,8 @@ roles; the application stack still contains no IAM resources.
     `QUEUE` partition (`dynamodb:LeadingKeys`);
   - S3 reads and writes on the content bucket's bundle, catalog, and `work/`
     prefixes, matching what publication uses today;
-  - `polly:SynthesizeSpeech` in `us-west-2`;
+  - `polly:DescribeVoices` and `polly:SynthesizeSpeech` in `us-west-2`, because
+    `synthesize_polly_document` checks voice availability before requesting audio;
   - `bedrock:InvokeModel` on the GPT-6 Luna US inference profile and the other
     resources the model card lists;
   - log writes to its own log group.
@@ -266,8 +279,9 @@ sets its conditions.
 2. Owner approval in the reader. Tests: only the owner approves another reader's
    source, and invited readers still see only their own items.
 3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer.
-   Tests: the existing policy validation tests, plus a refusal and an incomplete
-   answer treated as failures. Then one paid trial on an already-published
+   Tests: the existing policy validation tests, provider attribution naming
+   OpenAI through Amazon Bedrock, plus a refusal and an incomplete answer treated
+   as failures. Then one paid trial on an already-published
    source, checked against its saved policy, before the `claude` command path is
    removed.
 4. Worker package. Test: it builds and imports without Docling, Playwright,
@@ -275,7 +289,9 @@ sets its conditions.
 5. Deploy stage 2. Acceptance, with the computer off: a web page and an arXiv
    HTML paper queued from the phone are published; the ledger total matches the
    Polly requests; a queued PDF waits for the computer with a clear message; and
-   a forced failure leaves its working files under `work/`.
+   a forced failure leaves its working files under `work/`. Confirm the worker
+   role permits voice discovery, measure peak `/tmp` use against 4,096 MiB, and
+   verify that a superseded claim cannot publish.
 6. Stage 3 only after Docling is measured and PDFs prove common.
 
 ## Choices for the owner

@@ -714,6 +714,12 @@ only in `<img>` elements. The paper was re-extracted from its saved capture and
 republished with all 20 figures; its 548 sentences were unchanged, so no speech
 was regenerated.
 
+Update 2026-12-08: each queue claim now carries a unique token, and progress
+writes renew the two-hour stale-claim clock and require that token. A superseded
+worker cannot save results after takeover. An external request already in flight
+may still finish; the cloud-worker proposal addresses renewal during long steps
+before local and cloud workers run together.
+
 ### 2026-11-18 — Keep LaTeX conversion leftovers on screen but unread
 
 The first queued paper began by reading “listing[Listing][List of Listings]”

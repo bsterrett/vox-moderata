@@ -171,11 +171,12 @@ def write_policy(
     document: SpikeDocument,
     *,
     model: str = "sonnet",
+    provider: str | None = None,
     fragments: list[str] | None = None,
     include_skip: bool = True,
     ask=ask_claude,
 ) -> tuple[dict, dict]:
-    """Return a document policy payload and a report of what Claude was asked and cost.
+    """Return a document policy payload and a report of what the model was asked and cost.
 
     ``fragments`` limits the request to those expressions (used to fill gaps).
     """
@@ -198,12 +199,14 @@ def write_policy(
         readings.update(_valid_readings(answer, set(batch)))
         if with_skip:
             skips = _valid_skips(answer, heading_texts)
+    author = f"Claude (Anthropic, {model})" if provider is None else f"{provider} ({model})"
+    description_author = f"Claude ({model})" if provider is None else author
     policy = {
         "document": document.slug,
-        "description": f"Narration policy written by Claude ({model}) through the processing queue; not reviewed by a person.",
+        "description": f"Narration policy written by {description_author} through the processing queue; not reviewed by a person.",
         "skip": skips,
         "on_demand": [],
-        "reading_author": f"Claude (Anthropic, {model}), via the processing queue",
+        "reading_author": f"{author}, via the processing queue",
         "readings": readings,
     }
     report = {"model": model, "requests": len(batches), "reported_cost_usd": round(cost, 4),

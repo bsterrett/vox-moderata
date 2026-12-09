@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dense_reader import policy_writer
+from dense_reader import policy_writer, processing_queue as queue_module
 from dense_reader.hosting import api, stack
 from dense_reader.models import Block, NarrationUnit, SourceRef, SpikeDocument
 from dense_reader.processing_queue import (
@@ -232,12 +232,50 @@ def test_worker_claims_the_oldest_waiting_source_once() -> None:
 
     # Progress can only be recorded by the run that holds the claim.
     record(table, first, message="Capturing the source")
-    with pytest.raises(Exception, match="ConditionalCheckFailed"):
-        record(table, {**first, "claimed_by": "computer-9"}, message="Not mine")
+    with pytest.raises(Exception, match="Queue claim .* was taken over"):
+        record(table, {**first, "claim_token": "not-this-claim"}, message="Not mine")
 
-    # A claim abandoned for hours can be taken over.
+    # A claim abandoned for hours can be taken over, even by another run with
+    # the same worker name. The old run cannot save progress or mark it published.
     later = datetime.now(UTC) + timedelta(hours=3)
-    assert claim_next(table, "computer-4", now=later)["id"] == f"{1:032x}"
+    replacement = claim_next(table, "computer-1", now=later)
+    assert replacement["id"] == f"{1:032x}"
+    assert replacement["claim_token"] != first["claim_token"]
+    with pytest.raises(Exception, match="Queue claim .* was taken over"):
+        record(table, first, status="published")
+    assert table.get_item(Key={"pk": "QUEUE", "sk": first["sk"]})["Item"]["status"] == "processing"
+    record(table, replacement, message="New claim is working")
+
+
+def test_superseded_worker_does_not_publish_after_synthesis(tmp_path) -> None:
+    table = FakeTable()
+    item_id = _queued(table)
+
+    class TakenOverPipeline(FakePipeline):
+        def synthesize(self, document, run_dir, cap, queue_item_id):
+            manifest = super().synthesize(document, run_dir, cap, queue_item_id)
+            old_token = table.items[("QUEUE", f"ITEM#{queue_item_id}")]["claim_token"]
+            later = datetime.now(UTC) + timedelta(hours=3)
+            assert claim_next(table, "computer-1", now=later)["claim_token"] != old_token
+            return manifest
+
+    pipeline = TakenOverPipeline(tmp_path)
+    # The replacement arrives after synthesis and before the publishing write.
+    assert process_queue(table, pipeline, _settings(tmp_path), worker="computer-1", once=True,
+                         log=lambda _: None) == 0
+    assert pipeline.published == []
+    assert table.items[("QUEUE", f"ITEM#{item_id}")]["status"] == "processing"
+
+
+def test_progress_renews_a_claim_before_it_becomes_stale(monkeypatch) -> None:
+    table = FakeTable()
+    item_id = _queued(table)
+    start = datetime(2026, 12, 8, tzinfo=UTC)
+    claimed = claim_next(table, "computer-1", now=start)
+    monkeypatch.setattr(queue_module, "_now", lambda: start + timedelta(hours=1, minutes=55))
+    record(table, claimed, message="Still preparing")
+    assert claim_next(table, "computer-2", now=start + timedelta(hours=3)) is None
+    assert table.items[("QUEUE", f"ITEM#{item_id}")]["message"] == "Still preparing"
 
 
 def test_sources_resolve_to_a_capture_method() -> None:
@@ -507,6 +545,7 @@ def test_policy_writer_keeps_only_valid_answers() -> None:
     assert policy["skip"] == [{"start": "References", "end": None, "announcement": "References, {entries} entries, skipped."}]
     assert policy["readings"] == {"\\(x_{i}\\)": "x sub i"}
     assert "via the processing queue" in policy["reading_author"]
+    assert policy["reading_author"] == "Claude (Anthropic, sonnet), via the processing queue"
     assert report == {"model": "sonnet", "requests": 1, "reported_cost_usd": 0.02, "expressions": 1, "readings": 1,
                       "skipped_sections": 1}
     prompt, schema, model = asked[0]
@@ -519,6 +558,11 @@ def test_policy_writer_keeps_only_valid_answers() -> None:
         return {"readings": [{"original": "\\(x_{i}\\)", "reading": "x_{i}"}], "skip": []}, 0.0
 
     assert policy_writer.write_policy(document, ask=careless)[0]["readings"] == {}  # LaTeX in a reading is refused
+
+    bedrock, _ = policy_writer.write_policy(document, model="us.openai.gpt-6-luna",
+                                            provider="OpenAI via Amazon Bedrock", ask=ask)
+    assert bedrock["reading_author"] == "OpenAI via Amazon Bedrock (us.openai.gpt-6-luna), via the processing queue"
+    assert "Claude" not in bedrock["description"]
 
 
 def test_policy_writer_runs_claude_without_tools(monkeypatch) -> None:
