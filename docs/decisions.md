@@ -717,8 +717,8 @@ was regenerated.
 Update 2026-12-08: each queue claim now carries a unique token, and progress
 writes renew the two-hour stale-claim clock and require that token. A superseded
 worker cannot save results after takeover. An external request already in flight
-may still finish; the cloud-worker proposal addresses renewal during long steps
-before local and cloud workers run together.
+may still finish; the cloud-worker proposal lists what this leaves open when a
+cloud worker runs alongside the computer.
 
 ### 2026-11-18 — Keep LaTeX conversion leftovers on screen but unread
 

@@ -54,15 +54,23 @@ Measured so far:
 
 Run the queue worker as a second Lambda function in the `dense-reader-dev` stack,
 in three stages. Each stage is useful on its own, and the computer stays a working
-fallback throughout. Both workers use a conditional claim with a unique token.
-Progress writes, including the step immediately before publication, require that
-token and renew the stale-claim clock, so a superseded worker cannot continue
-after it sees a lost claim. A claim older than two hours can still be taken over
-while the first worker is active; an already-running fetch or speech request
-cannot be undone. Before both workers run together, renew active claims during
-long steps and fence publication after takeover. Test a takeover during capture,
-synthesis, and publication rather than
-assuming the initial claim gives exactly-once processing.
+fallback throughout.
+
+Both workers claim items the same way, with a conditional write that gives each
+claim a unique token. Every progress write, including the one just before
+publication, requires that token and restarts the two-hour clock after which
+another worker may take the item over. A worker whose claim was taken over stops
+at its next write, before it can publish. A takeover therefore needs one step to
+run for two hours without a progress write. Each network request already has a
+time limit (60 seconds for fetches and page loads, 15 minutes for each AI
+request), and a cloud run ends at Lambda's 15-minute limit, so in practice only a
+run on the computer that hangs, or spends two hours in one step such as PDF
+conversion, is taken over. Two gaps remain:
+
+- a fetch or speech request already under way when the claim is lost still
+  completes, and its speech is paid for;
+- a cloud run stopped at the 15-minute limit leaves its item marked as processing
+  until the two hours pass, and only then does a later pass retry it.
 
 ### Stage 1: shared state, approvals, and the AI step
 
@@ -109,10 +117,10 @@ only ledger, the only way to approve, or a model sign-in.
   and temporary track files need more room than Lambda's 512 MiB default.
 - **Trigger.** An EventBridge schedule every five minutes runs one pass of
   `process_queue(once=True)`. A pass that finds nothing ends within a second or
-  two. A claim older than two hours is taken over, as now. Starting instantly
-  from a DynamoDB stream is the alternative if a five-minute wait proves
-  annoying; it needs the table's stream turned on and an event-source mapping,
-  which means more permissions.
+  two. A claim with no progress for two hours is taken over, as now. Starting
+  instantly from a DynamoDB stream is the alternative if a five-minute wait
+  proves annoying; it needs the table's stream turned on and an event-source
+  mapping, which means more permissions.
 - **AI step.** The same Bedrock adapter as the computer uses from stage 1, with
   the worker's own role.
 - **Working files.** The run folder lives on the function's temporary disk. The
@@ -120,9 +128,13 @@ only ledger, the only way to approve, or a model sign-in.
   copied to a private `work/<item id>/` prefix in the content bucket, so a
   failure can be diagnosed, a retry reuses audio already paid for, and a source
   can be re-extracted without fetching it again, as `runs/queue/` allows today. A
-  lifecycle rule deletes them after a set time (proposed: 180 days). Measure peak
-  `/tmp` use on a larger source before deployment, and fail clearly if the run
-  cannot fit the configured limit.
+  lifecycle rule deletes them after a set time (proposed: 180 days). Lambda keeps
+  `/tmp` between runs while the function stays warm, and a pass every five
+  minutes keeps it warm, so the worker deletes its run folder once the files are
+  copied and clears any folder left by an earlier run before it claims an item;
+  the 4,096 MiB then needs to hold only one run. Measure peak `/tmp` use on a
+  larger source before deployment, and fail clearly if the run cannot fit the
+  configured limit.
 - **Settings.** The owner's and invited readers' IDs reach the worker from the
   stack parameters the API already uses (`OwnerSub`, `ReaderSubs`), and the
   content bucket's name from an environment variable, since the worker cannot
@@ -155,9 +167,10 @@ readings stay labelled as AI-generated. The model still sees only the document's
 title, its headings with the opening words under each, and its LaTeX expressions.
 The model call changes: `write_policy` already accepts the function that asks the
 model (`ask`), so a Bedrock implementation replaces the one that runs the `claude`
-command. The model ID and policy provider are settings. The adapter passes both
-to `write_policy`, so its description and `reading_author` name OpenAI through
-Amazon Bedrock rather than Claude.
+command. The model ID and the provider's name are settings. The adapter passes
+both to `write_policy`, so the policy's description and `reading_author` name the
+model that wrote it, for example “OpenAI on Amazon Bedrock
+(us.openai.gpt-6-luna)”, rather than Claude.
 
 What Bedrock's model card for GPT-6 Luna says, as of 2026-12-08:
 
@@ -290,8 +303,9 @@ sets its conditions.
    HTML paper queued from the phone are published; the ledger total matches the
    Polly requests; a queued PDF waits for the computer with a clear message; and
    a forced failure leaves its working files under `work/`. Confirm the worker
-   role permits voice discovery, measure peak `/tmp` use against 4,096 MiB, and
-   verify that a superseded claim cannot publish.
+   role permits voice discovery, measure peak `/tmp` use against 4,096 MiB,
+   check that a pass in a warm function finds no earlier run's files in `/tmp`,
+   and verify that a superseded claim cannot publish.
 6. Stage 3 only after Docling is measured and PDFs prove common.
 
 ## Choices for the owner

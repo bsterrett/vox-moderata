@@ -560,8 +560,8 @@ def test_policy_writer_keeps_only_valid_answers() -> None:
     assert policy_writer.write_policy(document, ask=careless)[0]["readings"] == {}  # LaTeX in a reading is refused
 
     bedrock, _ = policy_writer.write_policy(document, model="us.openai.gpt-6-luna",
-                                            provider="OpenAI via Amazon Bedrock", ask=ask)
-    assert bedrock["reading_author"] == "OpenAI via Amazon Bedrock (us.openai.gpt-6-luna), via the processing queue"
+                                            provider="OpenAI on Amazon Bedrock", ask=ask)
+    assert bedrock["reading_author"] == "OpenAI on Amazon Bedrock (us.openai.gpt-6-luna), via the processing queue"
     assert "Claude" not in bedrock["description"]
 
 
