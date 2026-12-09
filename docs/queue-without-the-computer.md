@@ -73,23 +73,29 @@ conversion, is taken over. Two gaps remain:
 No new compute; the computer still processes the queue, but no longer holds the
 only ledger, the only way to approve, or a model sign-in.
 
-1. **Spend ledger in the state table.** Each Polly request becomes an item keyed
-   by the paying document or queue item and the unit's synthesis hash, so a retry
-   is not counted twice. A total item holds the running sum and the overall
-   allowance. Before requesting speech, a worker reserves the document's estimate
-   with a conditional write on the total, so two workers cannot pass the allowance
-   between them; a run that stops early releases what it did not use. The
-   current file's entries are imported once, and hand runs of
-   `synthesize-polly-run` use the same ledger. Keys in the `QUEUE` partition (for
-   example `sk = "LEDGER#TOTAL"` and `"LEDGER#REQ#<id>#<hash>"`) need no change to
-   the builder's permissions, as the migration receipt already showed; a
-   partition of its own is tidier but needs an administrator policy update.
-   Raising the allowance becomes one write to the total: a command at first,
-   later perhaps a control in the reader. Each AI request is recorded the same
-   way once it returns, with its cost from the reported token counts at the
-   model's price (a setting). It counts toward the paying item's cost, and so
-   toward the per-document limit and an invited reader's total, and toward the
-   overall allowance; no request is made once the allowance is used up.
+1. **Spend ledger in the state table** (built 2026-12-08,
+   [spend_ledger.py](../src/dense_reader/spend_ledger.py)). A total item
+   (`sk = "LEDGER#TOTAL"`) holds the running sum, the overall allowance, and a
+   revision number. Each paid request's cost is added to the total by a write
+   conditional on that revision before the request is made, and refused if it
+   would pass the allowance, so two workers cannot pass it between them; a
+   request that fails gives its cost back. Each request that returns becomes an
+   entry keyed by the queue item or hand-run document that paid for it and the
+   provider's request ID (`LEDGER#ITEM#<item id>#<request id>` or
+   `LEDGER#DOC#<document>#<request id>`), so recording it twice keeps one copy.
+   If a run stops between the two writes, the total is ahead of its entries by
+   that request, never behind. Charging per request rather than reserving a
+   document's whole estimate means nothing is left reserved when a run stops.
+   `dense-reader ledger import` copies the old file's entries in once, and hand
+   runs of `synthesize-polly-run` use the same ledger. Keys in the `QUEUE`
+   partition need no change to the builder's permissions, as the migration
+   receipt already showed. Raising the allowance is one write to the total
+   (`dense-reader ledger allowance`), later perhaps a control in the reader.
+   Each AI request will be recorded the same way, with its cost from the reported
+   token counts at the model's price (a setting). It counts toward the paying
+   item's cost, and so toward the per-document limit and an invited reader's
+   total, and toward the overall allowance; no request is made once the
+   allowance is used up.
 2. **Owner approval in the reader for any reader's source.** Today
    `GET /queue` returns only the caller's own items
    ([api.py](../src/dense_reader/hosting/api.py)), so the owner cannot see an
@@ -303,9 +309,9 @@ sets its conditions.
 
 ## Implementation order and acceptance
 
-1. Ledger in the state table. Tests: concurrent reservations cannot pass the
+1. Ledger in the state table. Tests: concurrent charges cannot pass the
    allowance; importing the file reproduces its total; a retried request is not
-   counted twice.
+   counted twice. (Built 2026-12-08; the import into the live table follows.)
 2. Owner approval in the reader. Tests: only the owner approves another reader's
    source, and invited readers still see only their own items.
 3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer.

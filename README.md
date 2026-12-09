@@ -48,8 +48,9 @@ them (2026-11-17). The invited-reader API and site are live as of 2026-11-18,
 with one invited account configured. Each reader has their own library, positions,
 notes, and spending limits. The [invitation guide](docs/invite-a-reader.md)
 covers adding a reader. Not built yet: compressed audio, and running the queue
-automatically. Polly spending so far is USD 1.56 of a USD 10
-allowance; the USD 50/month hosting target is a planning and alert threshold.
+automatically. Polly spending so far is about USD 1.95 of a USD 10
+allowance, kept in the spend ledger; the USD 50/month hosting target is a
+planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
 Recently finished: the Polly-versus-Zira listening comparison, the narration
@@ -159,13 +160,17 @@ These commands use the `dense-reader-builder` profile (`AWS_CONFIG_FILE` must
 point at the ignored `.aws/config`) and read the administrator's foundation
 outputs from the ignored `.aws/dense-reader-hosting.json`. The Polly step prints
 its cost without `--execute`, and refuses work past the run cap or the owner's
-allowance recorded in the spend ledger.
+spend allowance. The spend ledger lives in the state table: `ledger show` prints
+the total and the allowance, `ledger allowance --allowance-usd 15` changes the
+allowance, and `ledger import` copied the old `runs/polly-spend-ledger.jsonl`
+into the table once (the file stays as a record).
 
 ```powershell
+uv run dense-reader ledger show
 uv run dense-reader prepare-document --run-dir 'runs\preventing-hidden-reasoning-html' `
     --output-dir 'runs\hidden-messages' --fetch-figures `
     --policy 'corpus\narration\preventing-hidden-reasoning-html.json'
-uv run dense-reader synthesize-polly-run --run-dir 'runs\hidden-messages' --max-cost-usd 1 --allowance-usd 5 --execute
+uv run dense-reader synthesize-polly-run --run-dir 'runs\hidden-messages' --max-cost-usd 1 --execute
 uv run dense-reader hosting-deploy
 uv run dense-reader publish-site
 uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document-id hidden-messages
@@ -180,7 +185,7 @@ that require live browser rendering stop for manual review. A source whose
 estimate is above `--max-document-usd` (default 2) waits for approval in the reader; an invited
 reader's source waits above `--reader-max-document-usd` (default 2) or past
 `--reader-allowance-usd` (default 5 in total), and only the owner approves it,
-with `--approve <item id>`. `--allowance-usd` (default 10) caps the ledger total.
+with `--approve <item id>`. The spend ledger's allowance caps the total.
 `--list` shows the queue with each item's reader and ID, and `--once` processes a
 single source.
 

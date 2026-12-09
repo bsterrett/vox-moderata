@@ -13,7 +13,7 @@ with the same source, it shares that document at no cost. Otherwise it:
 3. prepares narration, asking once more for any readings Claude missed;
 4. estimates the Polly cost, and stops for the owner's approval above the
    per-document cap (and, for an invited reader, above their own allowance), or
-   fails if the overall Polly allowance would be exceeded;
+   fails if the spend ledger's overall allowance would be exceeded;
 5. synthesizes speech, builds section tracks, and publishes the document.
 
 Each step is reported on the queue item, so the reader can show progress. A
@@ -41,10 +41,11 @@ from .hosting.api import arxiv_id, published_match, read_catalog, submitter
 from .models import SpikeDocument
 from .network_guard import open_response, public_only
 from .player import write_player
-from .polly_document import ledger_total_usd, plan_cost_usd, plan_polly_document, synthesize_polly_document
+from .polly_document import plan_cost_usd, plan_polly_document, synthesize_polly_document
 from .prepare_document import DocumentPolicy, SkipRange, fetch_figures, prepare_document
 from .report import write_document
 from .section_tracks import build_section_tracks
+from .spend_ledger import SpendLedger
 
 QUEUE_KEY = "QUEUE"
 STALE_AFTER = timedelta(hours=2)
@@ -56,8 +57,6 @@ MESSAGE_CHARACTERS = 300
 class QueueSettings:
     runs_dir: Path = Path("runs/queue")
     max_document_usd: float = 2.0
-    allowance_usd: float = 10.0
-    ledger: Path = Path("runs/polly-spend-ledger.jsonl")
     voice: str = "Joanna"
     region: str = "us-west-2"
     model: str = "sonnet"
@@ -260,7 +259,8 @@ def prepare_with_policy(document: SpikeDocument, policy: dict, pipeline, progres
     raise AssertionError("unreachable")
 
 
-def process_item(item: dict, pipeline, settings: QueueSettings, progress, *, reader_spent_usd: float = 0.0) -> dict:
+def process_item(item: dict, pipeline, settings: QueueSettings, progress, *, ledger: SpendLedger,
+                 reader_spent_usd: float = 0.0) -> dict:
     """Run one claimed source through the pipeline; return the changes for a published item.
 
     ``reader_spent_usd`` is what the submitting reader's published sources were
@@ -292,7 +292,7 @@ def process_item(item: dict, pipeline, settings: QueueSettings, progress, *, rea
     # Older queue runs have untagged ledger entries. Adopt their existing cache
     # once, before the first tagged request, even when synthesis later fails.
     legacy_cost = float(item.get("legacy_cached_usd", cached_cost))
-    incurred = round(legacy_cost + ledger_total_usd(settings.ledger, queue_item_id=item["id"]), 6)
+    incurred = round(legacy_cost + ledger.item_spent_usd(item["id"]), 6)
     cost = round(incurred + remaining_cost, 6)
     owner = settings.is_owner(item)
     limit = settings.max_document_usd if owner else settings.reader_max_document_usd
@@ -304,14 +304,14 @@ def process_item(item: dict, pipeline, settings: QueueSettings, progress, *, rea
         if not owner and cost > left:
             raise NeedsApproval(cost, limit, {"characters": characters}, reason="allowance", left_usd=max(left, 0.0))
     cap = max(limit, approved)
-    spent = ledger_total_usd(settings.ledger)
-    if round(spent + remaining_cost, 6) > settings.allowance_usd:
+    spent, allowance = ledger.balance()
+    if round(spent + remaining_cost, 6) > allowance:
         if not owner:
-            raise QueueFailure("The speech budget on the owner's computer is used up for now; "
+            raise QueueFailure("The owner's spending allowance is used up for now; "
                                "ask the owner to raise it, then retry")
         raise QueueFailure(
-            f"Speech would cost about ${remaining_cost:.2f}, but only ${settings.allowance_usd - spent:.2f} of the "
-            f"${settings.allowance_usd:.2f} Polly allowance is left; raise the allowance on the computer, then retry"
+            f"Speech would cost about ${remaining_cost:.2f}, but only ${max(allowance - spent, 0):.2f} of the "
+            f"${allowance:.2f} spend allowance is left; raise it with `dense-reader ledger allowance`, then retry"
         )
     progress(f"Synthesizing speech, about ${remaining_cost:.2f}", legacy_cached_usd=legacy_cost)
     manifest = pipeline.synthesize(prepared, prepared_dir, max(0, round(cap - incurred, 6)), item["id"])
@@ -354,6 +354,7 @@ def reader_spent_usd(items: list[dict], reader: str, owner: str) -> float:
 def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once: bool = False, log=print) -> int:
     """Process waiting sources until none are left (or one, with ``once``); return how many."""
     processed = 0
+    ledger = SpendLedger(table)  # the spend ledger shares the queue's table and partition
     while True:
         item = claim_next(table, worker)
         if item is None:
@@ -373,11 +374,11 @@ def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once
                 spent = reader_spent_usd(items, submitter(current, settings.owner_sub), settings.owner_sub)
                 # The link may come from someone other than the owner: fetch only public addresses.
                 with public_only():
-                    changes = process_item(current, pipeline, settings, progress, reader_spent_usd=spent)
+                    changes = process_item(current, pipeline, settings, progress, ledger=ledger,
+                                           reader_spent_usd=spent)
             else:
                 # Another publication may have appeared after this item's first paid attempt.
-                prior = round(float(current.get("legacy_cached_usd", 0))
-                              + ledger_total_usd(settings.ledger, queue_item_id=current["id"]), 6)
+                prior = round(float(current.get("legacy_cached_usd", 0)) + ledger.item_spent_usd(current["id"]), 6)
                 changes["estimate_usd"] = prior or None
                 if prior:
                     changes["prior_speech_usd"] = prior
@@ -408,8 +409,9 @@ def process_queue(table, pipeline, settings: QueueSettings, *, worker: str, once
 class Pipeline:
     """The real steps, using the builder role's AWS session."""
 
-    def __init__(self, session, settings: QueueSettings) -> None:
+    def __init__(self, session, settings: QueueSettings, ledger: SpendLedger) -> None:
         self.session = session
+        self.ledger = ledger
         self.settings = settings
         self._content_bucket = None
 
@@ -439,8 +441,7 @@ class Pipeline:
     def synthesize(self, document: SpikeDocument, run_dir: Path, max_cost_usd: float, queue_item_id: str) -> dict:
         return synthesize_polly_document(
             document, run_dir, client=self.session.client("polly"), region=self.settings.region,
-            voice=self.settings.voice, max_cost_usd=max_cost_usd, allowance_usd=self.settings.allowance_usd,
-            ledger_path=self.settings.ledger, queue_item_id=queue_item_id,
+            voice=self.settings.voice, max_cost_usd=max_cost_usd, ledger=self.ledger, queue_item_id=queue_item_id,
         )
 
     def _bucket(self) -> str:

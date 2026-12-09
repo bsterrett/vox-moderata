@@ -2,9 +2,10 @@
 
 Audio is requested as 16 kHz PCM and saved as WAV, so sentence files can be
 joined into exact section tracks (format B) without a compressed-audio encoder.
-Each request is cached by its synthesis identity and recorded in a running spend
-ledger shared by all runs; a plan that would take the ledger past the owner's
-allowance, or a single run past its own cap, is refused before any request.
+Each request is cached by its synthesis identity and recorded in the spend ledger
+(`spend_ledger.py`) shared by all runs; a plan that would take the ledger past
+the owner's allowance, or a single run past its own cap, is refused before any
+request, and each request's cost is charged to the ledger before it is made.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from .models import SpikeDocument
 from .player import write_player
 from .polly import DEFAULT_NEURAL_PRICE_PER_MILLION_USD, _read_stream, _request_id
 from .section_tracks import build_section_tracks
+from .spend_ledger import SpendLedger
 
 SAMPLE_RATE = 16000
 MAX_REQUEST_CHARACTERS = 3000
@@ -40,24 +42,6 @@ def synthesis_hash(text: str, *, region: str, voice: str) -> str:
         sort_keys=True,
     )
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
-
-
-def ledger_total_usd(ledger_path: Path, *, queue_item_id: str | None = None) -> float:
-    if not ledger_path.exists():
-        return 0.0
-    total = 0.0
-    for line in ledger_path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            entry = json.loads(line)
-            if queue_item_id is None or entry.get("queue_item_id") == queue_item_id:
-                total += float(entry["estimated_usd"])
-    return round(total, 6)
-
-
-def _append_ledger(ledger_path: Path, entry: dict) -> None:
-    ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    with ledger_path.open("a", encoding="utf-8", newline="\n") as ledger:
-        ledger.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def _write_wav(path: Path, pcm: bytes) -> None:
@@ -110,17 +94,16 @@ def synthesize_polly_document(
     region: str,
     voice: str,
     max_cost_usd: float,
-    allowance_usd: float,
-    ledger_path: Path,
+    ledger: SpendLedger,
     price_per_million_usd: float = DEFAULT_NEURAL_PRICE_PER_MILLION_USD,
     queue_item_id: str | None = None,
 ) -> dict:
     plan = plan_polly_document(document, run_dir, region=region, voice=voice)
     characters, cost = plan_cost_usd(plan, price_per_million_usd)
-    spent = ledger_total_usd(ledger_path)
     if cost > max_cost_usd:
         raise ValueError(f"This run would cost up to ${cost:.4f}, above its ${max_cost_usd:.4f} cap")
-    if spent + cost > allowance_usd:
+    spent, allowance_usd = ledger.balance()
+    if round(spent + cost, 6) > allowance_usd:
         raise ValueError(
             f"Ledger shows ${spent:.4f} spent; this run (${cost:.4f}) would pass the ${allowance_usd:.2f} allowance"
         )
@@ -136,28 +119,34 @@ def synthesize_polly_document(
         if item["cached"]:
             continue
         text = item["unit"].spoken_text
-        response = client.synthesize_speech(
-            Engine="neural",
-            LanguageCode="en-US",
-            OutputFormat="pcm",
-            SampleRate=str(SAMPLE_RATE),
-            Text=text,
-            TextType="text",
-            VoiceId=voice,
-        )
+        request_usd = round(len(text) * price_per_million_usd / 1_000_000, 6)
+        ledger.charge(request_usd)  # refused if another run has used the allowance meanwhile
+        try:
+            response = client.synthesize_speech(
+                Engine="neural",
+                LanguageCode="en-US",
+                OutputFormat="pcm",
+                SampleRate=str(SAMPLE_RATE),
+                Text=text,
+                TextType="text",
+                VoiceId=voice,
+            )
+        except Exception:
+            ledger.refund(request_usd)
+            raise
         requested += len(text)
-        _append_ledger(
-            ledger_path,
+        ledger.record(
             {
                 "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "service": "polly",
                 "document": document.slug,
-                **({"queue_item_id": queue_item_id} if queue_item_id else {}),
+                "queue_item_id": queue_item_id,
                 "unit_id": item["unit"].id,
                 "voice": voice,
                 "characters": len(text),
-                "estimated_usd": round(len(text) * price_per_million_usd / 1_000_000, 6),
-                "request_id": _request_id(response),
+                "estimated_usd": request_usd,
             },
+            request_id=_request_id(response),
         )
         _write_wav(audio_dir / item["filename"], _read_stream(response))
 
@@ -194,7 +183,7 @@ def synthesize_polly_document(
         "total_duration_seconds": round(sum(unit["duration_seconds"] for unit in units), 3),
         "requested_characters_this_run": requested,
         "estimated_cost_this_run_usd": round(requested * price_per_million_usd / 1_000_000, 6),
-        "ledger_total_usd": ledger_total_usd(ledger_path),
+        "ledger_total_usd": ledger.balance()[0],
         "allowance_usd": allowance_usd,
         "units": units,
     }

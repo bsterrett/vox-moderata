@@ -21,6 +21,7 @@ from dense_reader.processing_queue import (
     reader_spent_usd,
     resolve_source,
 )
+from dense_reader.spend_ledger import SpendLedger
 from fakes import FakeTable
 
 OWNER = "owner-sub"
@@ -248,7 +249,7 @@ def test_worker_claims_the_oldest_waiting_source_once() -> None:
 
 
 def test_superseded_worker_does_not_publish_after_synthesis(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table)
 
     class TakenOverPipeline(FakePipeline):
@@ -371,11 +372,18 @@ def _queued(table, url="https://example.org/essay", **extra):
 
 
 def _settings(tmp_path, **changes):
-    return QueueSettings(runs_dir=tmp_path / "queue", ledger=tmp_path / "ledger.jsonl", **changes)
+    return QueueSettings(runs_dir=tmp_path / "queue", **changes)
+
+
+def _ledger_table(allowance=10):
+    """A state table holding a spend ledger, as the worker needs."""
+    table = FakeTable()
+    SpendLedger(table).create(spent_usd=0, allowance_usd=allowance)
+    return table
 
 
 def test_worker_prepares_voices_and_publishes_a_source(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table)
     pipeline = FakePipeline(tmp_path)
     messages = []
@@ -396,7 +404,7 @@ def test_worker_prepares_voices_and_publishes_a_source(tmp_path) -> None:
 
 
 def test_worker_waits_for_approval_above_the_cap_and_honours_it(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table)
     pipeline = FakePipeline(tmp_path, cost=3.25)
     process_queue(table, pipeline, _settings(tmp_path), worker="computer-1", log=lambda _: None)
@@ -411,21 +419,29 @@ def test_worker_waits_for_approval_above_the_cap_and_honours_it(tmp_path) -> Non
 
 
 def test_worker_reports_failures_and_the_allowance(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     failing = _queued(table, url="https://example.org/blocked")
     process_queue(table, FakePipeline(tmp_path, fail="capture"), _settings(tmp_path), worker="c", log=lambda _: None)
     item = table.items[("QUEUE", f"ITEM#{failing}")]
     assert item["status"] == "failed" and item["message"] == "Capture failed: the site answered 403"
 
-    (tmp_path / "ledger.jsonl").write_text(json.dumps({"estimated_usd": 9.9}) + "\n", encoding="utf-8")
+    SpendLedger(table).charge(9.9)
     broke = _queued(table, url="https://example.org/other")
     process_queue(table, FakePipeline(tmp_path), _settings(tmp_path), worker="c", log=lambda _: None)
     item = table.items[("QUEUE", f"ITEM#{broke}")]
-    assert item["status"] == "failed" and "Polly allowance" in item["message"]
+    assert item["status"] == "failed"
+    assert item["message"] == ("Speech would cost about $0.40, but only $0.10 of the $10.00 spend allowance is left; "
+                               "raise it with `dense-reader ledger allowance`, then retry")
+
+    # Without a ledger in the table, nothing is spent and the source fails clearly.
+    table = FakeTable()
+    missing = _queued(table, url="https://example.org/third")
+    process_queue(table, FakePipeline(tmp_path), _settings(tmp_path), worker="c", log=lambda _: None)
+    assert "dense-reader ledger import" in table.items[("QUEUE", f"ITEM#{missing}")]["message"]
 
 
 def test_worker_shares_a_document_another_reader_already_has(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     # Both readers queued the same source before the computer ran; the first one is prepared.
     first = _queued(table, url="https://example.org/essay", submitted_by=FRIEND)
     second = _queued(table, url="https://example.org/essay")
@@ -441,7 +457,7 @@ def test_worker_shares_a_document_another_reader_already_has(tmp_path) -> None:
 
 
 def test_invited_readers_have_their_own_limits_and_the_owner_approves(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     settings = _settings(tmp_path, owner_sub=OWNER)
     expensive = _queued(table, url="https://example.org/long", submitted_by=FRIEND)
     process_queue(table, FakePipeline(tmp_path, cost=2.5), settings, worker="c", log=lambda _: None)
@@ -478,7 +494,7 @@ def test_invited_readers_have_their_own_limits_and_the_owner_approves(tmp_path) 
     assert table.items[("QUEUE", f"ITEM#{owners}")]["message"].endswith("per-document cap; approve to continue")
 
     # When the overall allowance runs out, an invited reader is told to ask the owner.
-    (tmp_path / "ledger.jsonl").write_text(json.dumps({"estimated_usd": 9.9}) + "\n", encoding="utf-8")
+    SpendLedger(table).charge(9.9)
     late = _queued(table, url="https://example.org/late", submitted_by="third-reader")
     process_queue(table, FakePipeline(tmp_path), settings, worker="c", log=lambda _: None)
     assert "ask the owner to raise it" in table.items[("QUEUE", f"ITEM#{late}")]["message"]
@@ -487,7 +503,7 @@ def test_invited_readers_have_their_own_limits_and_the_owner_approves(tmp_path) 
 def test_worker_fetches_only_public_addresses(tmp_path) -> None:
     from dense_reader import network_guard
 
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table, url="https://example.org/essay", submitted_by=FRIEND)
     pipeline = FakePipeline(tmp_path)
     checked = []
@@ -504,7 +520,7 @@ def test_worker_fetches_only_public_addresses(tmp_path) -> None:
 
 
 def test_missing_readings_are_requested_once_more(tmp_path) -> None:
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table)
     pipeline = FakePipeline(tmp_path, policy={"skip": [], "readings": {}})
     requests = []
@@ -613,7 +629,7 @@ def test_hand_published_bundle_matches_in_api_and_worker(owner, tmp_path):
     for sub in [OWNER, FRIEND]:
         assert call(table, "GET /library", sub=sub, s3=s3)[1]["documents"] == s3.documents
 
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table, url=url, submitted_by=FRIEND)
     pipeline = FakePipeline(tmp_path)
     pipeline.published_documents = lambda: api.read_catalog(s3, "content", with_sources=True)
@@ -623,7 +639,7 @@ def test_hand_published_bundle_matches_in_api_and_worker(owner, tmp_path):
 
 
 def test_approval_keeps_the_full_estimate(tmp_path):
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table, submitted_by=FRIEND)
     settings = _settings(tmp_path, owner_sub=OWNER)
     pipeline = FakePipeline(tmp_path, cost=2.000016)
@@ -636,21 +652,20 @@ def test_approval_keeps_the_full_estimate(tmp_path):
 def test_publication_retry_keeps_prior_speech_cost(tmp_path, owner):
     from types import SimpleNamespace
     from test_polly_document import FakePolly
-    from dense_reader.polly_document import ledger_total_usd
 
-    table = FakeTable()
+    table = _ledger_table()
     item_id = _queued(table, submitted_by=FRIEND)
     settings = _settings(tmp_path, owner_sub=OWNER)
     pipeline = FakePipeline(tmp_path)
     polly = FakePolly()
-    speech = Pipeline(SimpleNamespace(client=lambda service: polly), settings)
+    speech = Pipeline(SimpleNamespace(client=lambda service: polly), settings, SpendLedger(table))
     pipeline.estimate, pipeline.synthesize = speech.estimate, speech.synthesize
     def fail_publish(*args):
         raise OSError("publication interrupted")
     pipeline.publish = fail_publish
     process_queue(table, pipeline, settings, worker="c", once=True)
     assert table.items["QUEUE", f"ITEM#{item_id}"]["status"] == "failed"
-    charge = ledger_total_usd(settings.ledger, queue_item_id=item_id)
+    charge = SpendLedger(table).item_spent_usd(item_id)
     requests = len(polly.requests)
     assert charge > 0 and requests > 0
     assert call(table, "PATCH /queue/{itemId}", sub=FRIEND, item_id=item_id, body={"action": "retry"})[0] == 200

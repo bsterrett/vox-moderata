@@ -136,6 +136,13 @@ should not change without a decision-log entry.
   which claims and processes queue items, fetching only public addresses.
 - **Claim token:** a unique value on each queue claim. Progress writes require
   the current token, so a run whose claim was taken over cannot save results.
+- **Spend ledger:** the record of every paid request (Polly speech so far) and
+  their running total, held against the owner's **spend allowance**, the overall
+  limit on that total. Each request's cost is charged before it is made, so no
+  run passes the allowance. Kept in the state table's `QUEUE` partition since
+  2026-12-08 (`dense-reader ledger`); before that, in
+  `runs/polly-spend-ledger.jsonl` on the owner's computer, which remains as a
+  record.
 - **Document policy (narration policy file):** the per-document rules for which
   sections are announced and skipped and how LaTeX is read aloud. Reviewed by hand
   for the Hidden Messages paper; written by Claude for queued sources.

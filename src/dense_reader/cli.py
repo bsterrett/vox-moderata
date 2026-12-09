@@ -19,7 +19,7 @@ from .ocr import ocr_document_images
 from .pdf_extract import blocks_from_docling, convert_pdf, write_pdf_summary
 from .player import write_player
 from .polly import DEFAULT_NEURAL_PRICE_PER_MILLION_USD, estimate_polly_cost, synthesize_polly_sample
-from .polly_document import ledger_total_usd, plan_cost_usd, plan_polly_document, synthesize_polly_document
+from .polly_document import plan_cost_usd, plan_polly_document, synthesize_polly_document
 from .prepare_document import DocumentPolicy, fetch_figures, prepare_document
 from .report import write_document
 from .sample import build_listening_sample
@@ -226,11 +226,18 @@ def build_parser() -> argparse.ArgumentParser:
     polly_run_parser.add_argument("--region", default="us-west-2")
     polly_run_parser.add_argument("--voice", default="Joanna")
     polly_run_parser.add_argument("--max-cost-usd", type=float, required=True, help="Cap for this run")
-    polly_run_parser.add_argument(
-        "--allowance-usd", type=float, required=True, help="Owner-authorized total across the ledger"
-    )
-    polly_run_parser.add_argument("--ledger", type=Path, default=Path("runs/polly-spend-ledger.jsonl"))
     polly_run_parser.add_argument("--execute", action="store_true")
+
+    ledger_parser = subparsers.add_parser(
+        "ledger", help="Show the spend ledger in the state table, copy the old file into it, or set the allowance"
+    )
+    ledger_parser.add_argument("action", choices=["show", "import", "allowance"])
+    ledger_parser.add_argument("--allowance-usd", type=float,
+                               help="The owner-authorized total across the ledger (import: default 10; "
+                                    "allowance: required)")
+    ledger_parser.add_argument("--file", type=Path, default=Path("runs/polly-spend-ledger.jsonl"),
+                               help="The ledger file to import, kept afterwards as a record")
+    ledger_parser.add_argument("--profile", default="dense-reader-builder")
 
     hosting_deploy_parser = subparsers.add_parser(
         "hosting-deploy",
@@ -272,15 +279,12 @@ def build_parser() -> argparse.ArgumentParser:
     queue_parser.add_argument("--once", action="store_true", help="Process at most one source")
     queue_parser.add_argument("--max-document-usd", type=float, default=2.0,
                               help="The owner's Polly cap per document; above it a source waits for approval")
-    queue_parser.add_argument("--allowance-usd", type=float, default=10.0,
-                              help="Owner-authorized Polly total across the ledger")
     queue_parser.add_argument("--reader-max-document-usd", type=float, default=2.0,
                               help="An invited reader's Polly limit per document")
     queue_parser.add_argument("--reader-allowance-usd", type=float, default=5.0,
                               help="An invited reader's Polly total, counted from their published sources")
     queue_parser.add_argument("--claude-model", default="sonnet", help="Model that writes narration policies")
     queue_parser.add_argument("--runs-dir", type=Path, default=Path("runs/queue"))
-    queue_parser.add_argument("--ledger", type=Path, default=Path("runs/polly-spend-ledger.jsonl"))
     queue_parser.add_argument("--profile", default="dense-reader-builder")
 
     player_parser = subparsers.add_parser(
@@ -480,18 +484,22 @@ def main() -> None:
         return
 
     if args.command == "synthesize-polly-run":
+        from .hosting.notes_export import state_table
+        from .spend_ledger import SpendLedger
+
         document = load_run_document(args.run_dir)
         plan = plan_polly_document(document, args.run_dir, region=args.region, voice=args.voice)
         characters, cost = plan_cost_usd(plan)
-        spent = ledger_total_usd(args.ledger)
+        session = boto3.Session(profile_name=args.profile, region_name=args.region)
+        ledger = SpendLedger(state_table(session))
+        spent, allowance = ledger.balance()
         summary = (
             f"{len(plan)} units, {sum(not item['cached'] for item in plan)} to request; "
-            f"{characters} characters, about ${cost:.4f}; ledger ${spent:.4f} of ${args.allowance_usd:.2f}"
+            f"{characters} characters, about ${cost:.4f}; ledger ${spent:.4f} of ${allowance:.2f}"
         )
         if not args.execute:
             print(f"dry run: {summary}; add --execute to call Polly")
             return
-        session = boto3.Session(profile_name=args.profile, region_name=args.region)
         manifest = synthesize_polly_document(
             document,
             args.run_dir,
@@ -499,14 +507,34 @@ def main() -> None:
             region=args.region,
             voice=args.voice,
             max_cost_usd=args.max_cost_usd,
-            allowance_usd=args.allowance_usd,
-            ledger_path=args.ledger,
+            ledger=ledger,
         )
         print(
             f"{manifest['unit_count']} units, {manifest['total_duration_seconds']:.0f} seconds; "
             f"this run ${manifest['estimated_cost_this_run_usd']:.4f}; "
-            f"ledger ${manifest['ledger_total_usd']:.4f} of ${args.allowance_usd:.2f}"
+            f"ledger ${manifest['ledger_total_usd']:.4f} of ${manifest['allowance_usd']:.2f}"
         )
+        return
+
+    if args.command == "ledger":
+        from .hosting.notes_export import state_table
+        from .spend_ledger import SpendLedger
+
+        ledger = SpendLedger(state_table(boto3.Session(profile_name=args.profile, region_name="us-west-2")))
+        try:
+            if args.action == "import":
+                count, total = ledger.import_file(args.file, allowance_usd=args.allowance_usd or 10.0)
+                print(f"Copied {count} entries from {args.file}; ledger ${float(total['spent_usd']):.4f} "
+                      f"of ${float(total['allowance_usd']):.2f}")
+                return
+            if args.action == "allowance":
+                if args.allowance_usd is None:
+                    raise SystemExit("ledger allowance needs --allowance-usd")
+                ledger.set_allowance(args.allowance_usd)
+            spent, allowance = ledger.balance()
+        except RuntimeError as error:  # no ledger yet, or one already imported
+            raise SystemExit(str(error)) from None
+        print(f"Ledger ${spent:.4f} of ${allowance:.2f}; ${max(allowance - spent, 0):.4f} left")
         return
 
     if args.command == "process-queue":
@@ -534,15 +562,15 @@ def main() -> None:
         settings = QueueSettings(
             runs_dir=args.runs_dir,
             max_document_usd=args.max_document_usd,
-            allowance_usd=args.allowance_usd,
-            ledger=args.ledger,
             model=args.claude_model,
             owner_sub=hosting["OwnerSub"],
             reader_max_document_usd=args.reader_max_document_usd,
             reader_allowance_usd=args.reader_allowance_usd,
         )
-        count = process_queue(table, Pipeline(session, settings), settings, worker=f"computer-{os.getpid()}",
-                              once=args.once)
+        from .spend_ledger import SpendLedger
+
+        count = process_queue(table, Pipeline(session, settings, SpendLedger(table)), settings,
+                              worker=f"computer-{os.getpid()}", once=args.once)
         print(f"{count} source{'s' if count != 1 else ''} processed")
         return
 
