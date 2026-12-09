@@ -18,7 +18,9 @@ Routes (documents are those the signed-in reader may open; see readable_document
 - GET, POST /queue and PATCH, DELETE /queue/{itemId}: sources the reader asked to
   have prepared. The owner's computer processes them (see
   `dense_reader.processing_queue`); readers retry or remove their own, and only
-  the owner approves.
+  the owner approves. The owner's list also shows other readers' sources waiting
+  for approval, marked ``from_another_reader``, so the owner can approve them;
+  the owner cannot retry or remove those.
 
 Reading state lives in one DynamoDB table: partition key `pk` =
 "USER#<sub>#DOC#<id>", sort key `sk` = "POSITION" or "NOTE#<note id>". Queued
@@ -316,9 +318,11 @@ def _source_url(value) -> str:
     return parts._replace(fragment="").geturl()
 
 
-def _queue_view(item: dict) -> dict:
+def _queue_view(item: dict, *, from_another_reader: bool = False) -> dict:
     view = {key: item[key] for key in QUEUE_FIELDS}
     view.update({key: item[key] for key in QUEUE_OPTIONAL if item.get(key) is not None})
+    if from_another_reader:
+        view["from_another_reader"] = True
     return view
 
 
@@ -373,9 +377,12 @@ def _admit(table, item, condition):
 def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dict:
     """Queue routes for one reader. ``catalog`` returns the published documents, read only when needed."""
     if route == "GET /queue":
-        items = sorted((item for item in _queue_items(table) if submitter(item, owner) == sub),
+        # Each reader's own sources; the owner also sees others' waiting for approval.
+        items = sorted((item for item in _queue_items(table) if submitter(item, owner) == sub
+                        or (sub == owner and item["status"] == "needs_approval")),
                        key=lambda item: item["id"], reverse=True)
-        return _response(200, {"items": [_queue_view(item) for item in items], "can_approve": sub == owner})
+        views = [_queue_view(item, from_another_reader=submitter(item, owner) != sub) for item in items]
+        return _response(200, {"items": views, "can_approve": sub == owner})
 
     if route == "POST /queue":
         url = _source_url(_body(event).get("url"))
@@ -409,9 +416,12 @@ def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dic
     item_id = (event.get("pathParameters") or {}).get("itemId", "")
     if not NOTE_ID.fullmatch(item_id):
         return _response(404, {"error": "not found"})
+    action = _body(event).get("action") if route == "PATCH /queue/{itemId}" else None
     key = {"pk": QUEUE_KEY, "sk": f"ITEM#{item_id}"}
     item = table.get_item(Key=key).get("Item")
-    if not item or submitter(item, owner) != sub:
+    # A reader changes only their own sources; the owner may also approve another reader's.
+    other = item is not None and submitter(item, owner) != sub
+    if not item or (other and not (sub == owner and action == "approve")):
         return _response(404, {"error": "not found"})
     unchanged = {"ConditionExpression": "#s = :expected", "ExpressionAttributeNames": {"#s": "status"},
                  "ExpressionAttributeValues": {":expected": item["status"]}}
@@ -428,14 +438,13 @@ def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dic
             raise
         return _response(204)
 
-    action = _body(event).get("action")
     if action not in QUEUE_ACTIONS:
         raise BadRequest("action must be approve or retry")
     if action == "approve" and sub != owner:
         return _response(403, {"error": "Only the owner can approve speech above a limit"})
     if item["status"] != QUEUE_ACTIONS[action]:
         return _response(409, {"error": f"Only a source in {QUEUE_ACTIONS[action]} can be given {action}",
-                               "item": _queue_view(item)})
+                               "item": _queue_view(item, from_another_reader=other)})
     updated = {**item, "status": "queued", "updated_at": _now(), "message": None}
     if action == "approve":
         updated["approved_usd"] = item.get("estimate_usd")
@@ -448,7 +457,7 @@ def _queue(route: str, event: dict, table, sub: str, owner: str, catalog) -> dic
         if _conditional_failed(error):
             return _response(409, {"error": "The source changed; reload the queue"})
         raise
-    return _response(200, {"item": _queue_view(updated)})
+    return _response(200, {"item": _queue_view(updated, from_another_reader=other)})
 
 
 def handler(event: dict, context=None, *, s3=None, table=None) -> dict:

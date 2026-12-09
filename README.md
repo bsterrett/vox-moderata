@@ -185,7 +185,8 @@ that require live browser rendering stop for manual review. A source whose
 estimate is above `--max-document-usd` (default 2) waits for approval in the reader; an invited
 reader's source waits above `--reader-max-document-usd` (default 2) or past
 `--reader-allowance-usd` (default 5 in total), and only the owner approves it,
-with `--approve <item id>`. The spend ledger's allowance caps the total.
+in the reader (once the API and site are deployed) or with `--approve <item id>`.
+The spend ledger's allowance caps the total.
 `--list` shows the queue with each item's reader and ID, and `--once` processes a
 single source.
 

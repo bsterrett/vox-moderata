@@ -124,8 +124,8 @@ administrator steps.
   document to the signed-in reader.
 - **Queue:** items record `submitted_by`; older items without it are the owner's.
   Each reader lists, retries, and removes only their own. Only the owner
-  approves: the owner's own items in the reader, anyone's with `process-queue
-  --approve <item id>`. A source whose arXiv paper (any version) or address
+  approves, either in the reader, which also lists other readers' sources while
+  they wait for approval, or with `process-queue --approve <item id>`. A source whose arXiv paper (any version) or address
   matches a published document is shared at once, by the API or the worker,
   without being prepared again; the item records `reused_from`.
 - **Limits for invited readers:** at most three sources waiting, USD 2 per

@@ -831,9 +831,10 @@ site files matched the build from commit `91b815a`. A fresh browser reached
 the Cognito sign-in form, and unsigned library and queue requests returned 401.
 
 (Narrowed on 2026-12-08 by “Move the processing queue into AWS, with GPT-6 Luna
-writing narration policies”: before an invited reader's sources are processed
-with GPT-6 Luna, the owner tells that reader their documents go to OpenAI's model
-through AWS instead of to Claude.)
+writing narration policies”: the owner approves any reader's source in the
+reader as well as from the computer, and before an invited reader's sources are
+processed with GPT-6 Luna, the owner tells that reader their documents go to
+OpenAI's model through AWS instead of to Claude.)
 
 ### 2026-12-04 — Center normal speed on the playback slider
 

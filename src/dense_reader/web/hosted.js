@@ -262,7 +262,8 @@
 
   // The queue of sources the owner's computer prepares (decision “Queue sources from
   // the reader and process them on the owner's computer”). Each reader sees their own;
-  // only the owner can approve speech above a limit.
+  // only the owner can approve speech above a limit, including another reader's
+  // source, which the owner sees only while it waits for approval (decision 2026-12-08).
   const STATUS_LABELS = {
     queued: 'Waiting', processing: 'Processing', published: 'Ready', failed: 'Failed',
     needs_approval: 'Needs approval',
@@ -297,14 +298,21 @@
       row.dataset.status = item.status;
       row.append(element('div', 'queue-title', item.title || item.url));
       const label = STATUS_LABELS[item.status] || item.status;
-      row.append(element('div', 'queue-status', item.message ? `${label} · ${item.message}` : label));
+      // The owner also sees other readers' sources waiting for approval; their
+      // messages are written to that reader, so describe them here instead.
+      const other = item.from_another_reader === true;
+      const cost = typeof item.estimate_usd === 'number' ? `; speech would cost about $${item.estimate_usd.toFixed(2)}` : '';
+      const detail = other ? `Another reader's source${cost}` : item.message;
+      row.append(element('div', 'queue-status', detail ? `${label} · ${detail}` : label));
       const actions = element('div', 'queue-actions');
       if (item.status === 'published' && item.document_id) actions.append(documentLink(item.document_id, 'Open'));
       if (item.status === 'needs_approval' && canApprove) {
         actions.append(actionButton('Approve', () => queueAction(item, 'PATCH', { action: 'approve' })));
       }
-      if (item.status === 'failed') actions.append(actionButton('Retry', () => queueAction(item, 'PATCH', { action: 'retry' })));
-      if (['queued', 'failed', 'needs_approval'].includes(item.status)) {
+      if (item.status === 'failed' && !other) {
+        actions.append(actionButton('Retry', () => queueAction(item, 'PATCH', { action: 'retry' })));
+      }
+      if (['queued', 'failed', 'needs_approval'].includes(item.status) && !other) {
         actions.append(actionButton('Remove', () => queueAction(item, 'DELETE')));
       }
       const address = webAddress(item.url);

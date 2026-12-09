@@ -134,6 +134,38 @@ def test_readers_have_separate_queues_and_only_the_owner_approves(owner, monkeyp
     assert call(table, "POST /queue", body={"url": "https://example.org/more"}, sub=FRIEND)[0] == 201
 
 
+def test_the_owner_approves_another_readers_source_in_the_reader(owner) -> None:
+    table = FakeTable()
+    waiting = call(table, "POST /queue", body={"url": "https://example.org/long"}, sub=FRIEND)[1]["item"]
+    queued = call(table, "POST /queue", body={"url": "https://example.org/short"}, sub=FRIEND)[1]["item"]
+    table.items[("QUEUE", f"ITEM#{waiting['id']}")].update(
+        status="needs_approval", estimate_usd=Decimal("2.5"),
+        message="Speech would cost about $2.50, above your $2.00 per-document limit; the owner can approve it")
+    own = call(table, "POST /queue", body={"url": "https://example.org/owners"})[1]["item"]
+
+    # The owner sees the friend's source only while it waits for approval, marked as another reader's.
+    status, body = call(table, "GET /queue")
+    assert [item["id"] for item in body["items"]] == [own["id"], waiting["id"]]
+    other = body["items"][1]
+    assert other["from_another_reader"] is True and other["estimate_usd"] == 2.5
+    assert "from_another_reader" not in body["items"][0] and "submitted_by" not in other
+    # The friend still sees only their own sources, unmarked.
+    friend_view = call(table, "GET /queue", sub=FRIEND)[1]["items"]
+    assert {item["id"] for item in friend_view} == {waiting["id"], queued["id"]}
+    assert not any("from_another_reader" in item for item in friend_view)
+
+    # The owner may approve it, but not remove or retry it, nor approve one that is not waiting.
+    assert call(table, "DELETE /queue/{itemId}", item_id=waiting["id"])[0] == 404
+    assert call(table, "PATCH /queue/{itemId}", item_id=waiting["id"], body={"action": "retry"})[0] == 404
+    assert call(table, "PATCH /queue/{itemId}", item_id=queued["id"], body={"action": "approve"})[0] == 409
+    status, body = call(table, "PATCH /queue/{itemId}", item_id=waiting["id"], body={"action": "approve"})
+    assert status == 200 and body["item"]["from_another_reader"] is True
+    stored = table.items[("QUEUE", f"ITEM#{waiting['id']}")]
+    assert stored["status"] == "queued" and stored["approved_usd"] == Decimal("2.5") and "message" not in stored
+    assert stored["submitted_by"] == FRIEND  # still the friend's source and library
+    assert [item["id"] for item in call(table, "GET /queue")[1]["items"]] == [own["id"]]
+
+
 def test_a_source_another_reader_has_is_shared_at_once(owner) -> None:
     table = FakeTable()
     s3 = Catalog(("arxiv-2310-18512", "A Paper"))

@@ -125,7 +125,8 @@ should not change without a decision-log entry.
   waiting for the owner's computer to prepare, voice, and publish them. Each
   **queue item** is *queued*, *processing*, *published*, *failed*, or *needs
   approval* (its Polly estimate is above a per-document cap or an invited
-  reader's allowance). Each reader sees only their own items.
+  reader's allowance). Each reader sees only their own items, except that the
+  owner also sees other readers' items while they wait for approval.
 - **Shared source:** a queue item that was published by pointing at the document
   already prepared for the same source. `reused_from` identifies the originating
   queue item, or `DOC#<id>` for a document published by hand. Sharing incurs no

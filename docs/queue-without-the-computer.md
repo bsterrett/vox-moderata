@@ -96,12 +96,15 @@ only ledger, the only way to approve, or a model sign-in.
    item's cost, and so toward the per-document limit and an invited reader's
    total, and toward the overall allowance; no request is made once the
    allowance is used up.
-2. **Owner approval in the reader for any reader's source.** Today
-   `GET /queue` returns only the caller's own items
-   ([api.py](../src/dense_reader/hosting/api.py)), so the owner cannot see an
-   invited reader's source waiting for approval. The owner's view adds those
-   items, and `PATCH /queue/{itemId}` accepts the owner's approval for them.
-   Invited readers still see and change only their own.
+2. **Owner approval in the reader for any reader's source** (built 2026-12-08,
+   [api.py](../src/dense_reader/hosting/api.py); live once the API and site are
+   deployed). `GET /queue` used to return only the caller's own items, so the
+   owner could not see an invited reader's source waiting for approval. The
+   owner's view now adds other readers' sources while they wait for approval,
+   marked as another reader's and described by their estimate rather than the
+   message written to that reader. `PATCH /queue/{itemId}` accepts the owner's
+   approval for them; the owner cannot retry or remove them. Invited readers
+   still see and change only their own.
 3. **The AI step through Bedrock, on the computer too.** `process-queue` writes
    policies with GPT-6 Luna through the adapter described in “The AI step” below,
    so the `claude` command and its sign-in are no longer needed. This needs the
@@ -313,7 +316,8 @@ sets its conditions.
    allowance; importing the file reproduces its total; a retried request is not
    counted twice. (Built 2026-12-08; the import into the live table follows.)
 2. Owner approval in the reader. Tests: only the owner approves another reader's
-   source, and invited readers still see only their own items.
+   source, and invited readers still see only their own items. (Built
+   2026-12-08; needs a deployment of the API and site.)
 3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer.
    Tests: the existing policy validation tests, provider attribution naming
    OpenAI through Amazon Bedrock, plus a refusal and an incomplete answer treated
