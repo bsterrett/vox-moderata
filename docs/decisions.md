@@ -885,8 +885,7 @@ addresses.
 ### 2026-12-08 — Move the processing queue into AWS, with GPT-6 Luna writing narration policies
 
 The owner accepted the proposal in
-[`queue-without-the-computer.md`](queue-without-the-computer.md), except how the
-cloud worker is started, which stays open. The owner chose:
+[`queue-without-the-computer.md`](queue-without-the-computer.md) and chose:
 
 - **The queue moves into AWS in stages.** Stage 1 moves the spend ledger into
   the state table, lets the owner approve any reader's source in the reader, and
@@ -909,6 +908,9 @@ cloud worker is started, which stays open. The owner chose:
 - **The AI step's cost is recorded and limited.** Each model request is recorded
   in the spend ledger with its cost and counts against the same allowance and
   per-document limits as speech.
+- **A five-minute schedule starts the cloud worker.** Each pass keeps taking
+  waiting sources while enough of Lambda's 15 minutes remain, so sources queued
+  together do not each wait for the next pass.
 - **Working files are kept for 180 days to start.** The cloud worker's captures,
   policies, prepared documents, and audio go under a private `work/` prefix in
   the content bucket and expire after 180 days.
@@ -925,7 +927,11 @@ Alternatives considered: a Windows scheduled task on the computer, GitHub
 Actions (a public repository's workflow logs would expose queued links), Fargate
 for every source, an always-on server, and a stored API key, all described in the
 proposal; Claude through Bedrock (the owner prefers GPT-6 Luna for this step);
-and leaving PDFs to the computer until they prove common.
+leaving PDFs to the computer until they prove common; and starting the worker at
+once, either from a table stream (every change to the table, including reading
+positions, would pass through the stream) or from the API when a source is
+queued (it needs a schedule as well, to retry runs that stopped). Starting from
+the API can still be added later on top of the schedule.
 
 Consequences:
 
@@ -942,8 +948,8 @@ Consequences:
   each stage lands, since they describe what runs today.
 - This narrows “Queue sources from the reader and process them on the owner's
   computer” (2026-11-17) and “Let invited readers use the hosted reader,
-  starting with one friend” (2026-11-18). The Open item on when to run the queue
-  on a schedule becomes how the cloud worker is started.
+  starting with one friend” (2026-11-18), and settles the Open item on when to
+  run the processing queue on a schedule.
 
 ## Open
 
@@ -963,8 +969,6 @@ Consequences:
   invited readers have USD 2 per document and USD 5 in total, since 2026-11-18)
 - Storage and synchronization mechanisms, including conflict handling
   (settled provisionally on 2026-11-15; kept per reader since 2026-11-18)
-- How the cloud queue worker is started: on a schedule, at once when a source is
-  queued, or both (the rest of the move into AWS was decided on 2026-12-08)
 - Whether quotations normally use subtle semantic/prosody cues or explicit
   “quote/end quote” cues
 - Detailed narration policies for equations, code, and figure references

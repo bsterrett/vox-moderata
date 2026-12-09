@@ -1,10 +1,9 @@
 # Process the queue without the owner's computer (proposal)
 
-Status: accepted by the owner on 2026-12-08, except how the cloud worker is
-started, which is still open (see “Choices”). The decision log records it as
-“Move the processing queue into AWS, with GPT-6 Luna writing narration
-policies”. The glossary's *Processing queue*, *Queue worker*, and *Document
-policy* entries change as each stage lands.
+Status: accepted by the owner on 2026-12-08 (see “Choices”). The decision log
+records it as “Move the processing queue into AWS, with GPT-6 Luna writing
+narration policies”. The glossary's *Processing queue*, *Queue worker*, and
+*Document policy* entries change as each stage lands.
 
 ## Why
 
@@ -116,12 +115,15 @@ only ledger, the only way to approve, or a model sign-in.
   concurrency of one, so cloud invocations process one source at a time. An
   existing 56-minute paper's local queue run uses about 399 MiB; larger sources
   and temporary track files need more room than Lambda's 512 MiB default.
-- **Trigger.** An EventBridge schedule every five minutes runs one pass of
-  `process_queue(once=True)`. A pass that finds nothing ends within a second or
-  two. A claim with no progress for two hours is taken over, as now. Starting
-  instantly from a DynamoDB stream is the alternative if a five-minute wait
-  proves annoying; it needs the table's stream turned on and an event-source
-  mapping, which means more permissions.
+- **Trigger.** An EventBridge schedule starts a pass every five minutes (the
+  owner's choice). A pass takes the next waiting source as long as enough of its
+  15 minutes remain for another run, a margin set from measured run times, so
+  sources queued together do not each wait for the next pass. A pass that finds
+  nothing ends within a second or two. A claim with no progress for two hours is
+  taken over, as now. Scheduled starts that wait behind a long pass are dropped
+  after a few minutes (the function's maximum event age), since the next one
+  comes soon. Starting at once when a source is queued was considered (see
+  “Alternatives considered”) and can be added later on top of the schedule.
 - **AI step.** The same Bedrock adapter as the computer uses from stage 1, with
   the worker's own role.
 - **Working files.** The run folder lives on the function's temporary disk. The
@@ -253,7 +255,7 @@ and short messages, with the same short retention as the API's logs.
 
 | Item | Estimate |
 | --- | --- |
-| Worker runs | About USD 0.01 per source (a few minutes at a few GB). The five-minute schedule adds about 8,600 short runs a month, likely within Lambda's free monthly allowance. |
+| Worker runs | About USD 0.01 per source (a few minutes at a few GB). The five-minute schedule adds about 8,600 short runs a month, under USD 0.50 at list price even at a second and 3 GB each, and likely within Lambda's free monthly allowance. |
 | AI step (GPT-6 Luna) | Under one cent per document at the model card's prices; recorded in the ledger and counted against the allowance |
 | Working files | A few MB per source; cents a month |
 | Polly | Unchanged and still capped by the ledger |
@@ -271,6 +273,17 @@ sets its conditions.
 
 ## Alternatives considered
 
+- **Starting the worker from a table stream.** Starts within seconds of a
+  source being queued, but needs the table's stream turned on, an event-source
+  mapping, and stream permissions. Every change to the table would pass through
+  the stream and stay there for 24 hours, including readers' reading positions
+  and the worker's own progress and ledger writes, and a schedule would still be
+  needed to retry runs that stopped.
+- **Starting the worker from the API.** The API would start the worker when a
+  source is queued, approved, or retried: a few lines of code and permission for
+  the API's role to start it. It still needs the schedule to retry runs that
+  stopped, so it is an addition for later if the five-minute wait proves
+  annoying, not a replacement.
 - **A Windows scheduled task on the computer.** Runs the queue without anyone
   typing the command and needs no new infrastructure, but only while the computer
   is on. It is already listed as a later step needing the owner's agreement, and
@@ -309,7 +322,8 @@ sets its conditions.
    a forced failure leaves its working files under `work/`. Confirm the worker
    role permits voice discovery, measure peak `/tmp` use against 4,096 MiB,
    check that a pass in a warm function finds no earlier run's files in `/tmp`,
-   and verify that a superseded claim cannot publish.
+   check that two sources queued together are both processed in one pass, and
+   verify that a superseded claim cannot publish.
 6. Stage 3. First measure Docling on the 25-page corpus PDF on a Linux CPU, then
    build the container image or Fargate task the measurement calls for.
    Acceptance, with the computer off: a queued arXiv PDF and a PDF link are
@@ -325,6 +339,5 @@ Settled by the owner on 2026-12-08:
 - The AI step's cost goes into the spend ledger and counts against the allowance.
 - Stage 3 is planned, starting with the Docling measurement.
 - Working files are kept for 180 days to start.
-
-Open: how the cloud worker is started — every five minutes, at once when a
-source is queued, or both.
+- A five-minute schedule starts the cloud worker; starting it from the API may
+  be added later.
