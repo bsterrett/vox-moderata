@@ -26,7 +26,7 @@ With `--apply`, it:
    actual or forecast spending passes them. They cover the whole account, not
    just this project, and they warn rather than stop spending. AWS charges a few
    cents a day per budget beyond the first two in an account.
-4. Rebinds the three project roles to the new IDs by running
+4. Rebinds the four project roles to the new IDs by running
    `create_aws_builder_roles.py --bindings-json … --apply --update-existing`.
    That script's policy validation and simulations run again before any change.
 

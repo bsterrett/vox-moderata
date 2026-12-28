@@ -34,6 +34,7 @@ to this repository's `.aws/config`, as shown in `.env.example`.
   IAM user, with a one-hour maximum session.
 - Create `DenseReaderDeploymentRole`, trusting only CloudFormation.
 - Create `DenseReaderApiRuntimeRole`, trusting only Lambda.
+- Create `DenseReaderQueueWorkerRole`, trusting only Lambda (since 2026-12-28).
 - Attach each role's scoped inline permissions.
 - Add `DenseReaderBuilderAssumeRole` to the existing source user. It permits
   assumption of the builder role only and preserves existing policies, including
@@ -179,6 +180,16 @@ only roles owned by this script and never changes their trust or other policies.
   and a refused delete. No other role changes. Applied by the owner the same day;
   a live check showed a write to the `QUEUE` partition reaching DynamoDB's
   condition check and one to a document's partition refused, with nothing stored.
+
+- **2026-12-28, cloud queue worker. Not applied yet.** Adds a fourth role,
+  `DenseReaderQueueWorkerRole`, for the cloud worker: the state table's `QUEUE`
+  partition, published documents and `work/` files, Polly in `us-west-2`, GPT-6 Luna,
+  and its own logs, with no deletion. The builder may call GPT-6 Luna, and may read
+  `work/` and the worker's logs. The deployment role may pass the worker role to
+  Lambda and manage the worker function and its five-minute schedule by exact name.
+  The API role is unchanged. 70 simulations. Apply it with the roles-only command
+  above; it creates the new role and updates the builder and deployment policies. Then
+  continue with [Turning it on](queue-without-the-computer.md#turning-it-on).
 
 ## Verification limits
 

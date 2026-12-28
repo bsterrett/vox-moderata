@@ -10,7 +10,7 @@ creates exactly those, in one CloudFormation stack (`dense-reader-foundation`):
 
 With --apply it also creates the owner's login (Cognito emails a temporary
 password, so no password passes through this script), creates two monthly cost
-alerts, and rebinds the three project roles to the new IDs by running
+alerts, and rebinds the four project roles to the new IDs by running
 create_aws_builder_roles.py from the same folder with --update-existing.
 
 Default: write the template and planned bindings without any AWS calls.

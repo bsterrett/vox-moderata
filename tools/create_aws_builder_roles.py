@@ -1,7 +1,7 @@
-"""Create only three project-scoped IAM roles from an administrator session.
+"""Create only four project-scoped IAM roles from an administrator session.
 
 Standalone for AWS CloudShell. Default: render policies without AWS calls.
---apply creates three IAM roles with inline policies and adds one AssumeRole
+--apply creates four IAM roles with inline policies and adds one AssumeRole
 policy to the existing source IAM user. It does not create CloudFormation stacks,
 buckets, distributions, APIs, user pools, tables, functions, or access keys.
 Permissions needing generated resource IDs are omitted unless --bindings-json
@@ -22,6 +22,13 @@ ACCESS_STACK = "dense-reader-access"
 BUILDER = "DenseReaderBuilderRole"
 DEPLOYER = "DenseReaderDeploymentRole"
 RUNTIME = "DenseReaderApiRuntimeRole"
+WORKER = "DenseReaderQueueWorkerRole"
+WORKER_FUNCTION = "dense-reader-dev-queue-worker"
+WORKER_SCHEDULE = "dense-reader-dev-queue-schedule"
+# GPT-6 Luna writes narration policies (decision 2026-12-08). Requests go through the US
+# cross-Region inference profile, which may serve them from any of these Regions.
+MODEL = "openai.gpt-6-luna"
+MODEL_REGIONS = ("us-east-1", "us-east-2", "us-west-2")
 MARKER = "dense-reader-roles-v1"
 TAGS = {"Project": "dense-reader", "Environment": "dev", "ManagedBy": MARKER}
 
@@ -51,6 +58,18 @@ def names(account):
     return {kind: f"dense-reader-dev-{account}-{kind}" for kind in ("site", "content", "deploy")}
 
 
+def model_statements(account):
+    """Calls to the one model, only through its US inference profile."""
+    profile = f"arn:aws:bedrock:{REGION}:{account}:inference-profile/us.{MODEL}"
+    return [
+        statement("WriteNarrationPolicies", "bedrock:InvokeModel",
+                  [profile, f"arn:aws:bedrock:{REGION}:{account}:project/default"]),
+        statement("ReachTheModelThroughItsProfile", "bedrock:InvokeModel",
+                  [f"arn:aws:bedrock:{region}::foundation-model/{MODEL}" for region in MODEL_REGIONS],
+                  {"StringEquals": {"bedrock:InferenceProfileArn": profile}}),
+    ]
+
+
 def identity_policies(account, ids=None):
     ids = validate_bindings(ids or {})
     buckets = names(account)
@@ -64,6 +83,12 @@ def identity_policies(account, ids=None):
     # Reading state: the owner's position and notes for each document.
     table = f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state"
     log = f"arn:aws:logs:{REGION}:{account}:log-group:/aws/lambda/dense-reader-dev-api"
+    worker = f"arn:aws:lambda:{REGION}:{account}:function:{WORKER_FUNCTION}"
+    worker_log = f"arn:aws:logs:{REGION}:{account}:log-group:/aws/lambda/{WORKER_FUNCTION}"
+    schedule = f"arn:aws:events:{REGION}:{account}:rule/{WORKER_SCHEDULE}"
+    # Only the queue's partition: queued sources and the spend ledger.
+    queue_only = {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["QUEUE"]},
+                  "Null": {"dynamodb:LeadingKeys": "false"}}
     alarm = f"arn:aws:cloudwatch:{REGION}:{account}:alarm:dense-reader-dev-*"
     bucket_arns = [f"arn:aws:s3:::{name}" for name in buckets.values()]
     site, content, deploy = (f"arn:aws:s3:::{buckets[k]}" for k in ("site", "content", "deploy"))
@@ -88,7 +113,9 @@ def identity_policies(account, ids=None):
         statement("FindExactBucketRegions", "s3:GetBucketLocation", bucket_arns),
         statement("ListSiteAssets", "s3:ListBucket", site),
         statement("ListOnlyPublishedPrefixes", "s3:ListBucket", content,
-                  {"StringLike": {"s3:prefix": ["library/*", "documents/*"]}}),
+                  {"StringLike": {"s3:prefix": ["library/*", "documents/*", "work/*"]}}),
+        # The cloud queue worker's saved files, to diagnose a source or continue it here.
+        statement("ReadWorkerFiles", "s3:GetObject", content + "/work/*"),
         statement("ListOnlyCodeReleases", "s3:ListBucket", deploy,
                   {"StringLike": {"s3:prefix": ["releases/*"]}}),
         statement("PublishArtifacts", ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
@@ -96,17 +123,17 @@ def identity_policies(account, ids=None):
         statement("UnpublishDocuments", "s3:DeleteObject", [content + "/library/*", content + "/documents/*"]),
         statement("LocalSpeechInOregon", ["polly:DescribeVoices", "polly:SynthesizeSpeech"], "*", region),
         statement("RefreshSite", ["cloudfront:GetDistribution", "cloudfront:GetDistributionConfig", "cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"], distribution),
-        statement("ReadProjectLogEvents", ["logs:DescribeLogStreams", "logs:FilterLogEvents"], log + ":*"),
-        statement("ReadProjectLogStreams", "logs:GetLogEvents", log + ":log-stream:*"),
+        *model_statements(account),
+        statement("ReadProjectLogEvents", ["logs:DescribeLogStreams", "logs:FilterLogEvents"],
+                  [log + ":*", worker_log + ":*"]),
+        statement("ReadProjectLogStreams", "logs:GetLogEvents",
+                  [log + ":log-stream:*", worker_log + ":log-stream:*"]),
         statement("ReadProjectAlarms", "cloudwatch:DescribeAlarms", alarm),
         # Read-only, so local tools can export the owner's notes (for example, app feedback).
         statement("ExportReadingState", ["dynamodb:GetItem", "dynamodb:Query"], table),
         # The local queue worker records progress on sources queued from the reader,
         # and can write nothing else in the table.
-        statement("ProcessQueuedSources", "dynamodb:PutItem", table, {
-            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["QUEUE"]},
-            "Null": {"dynamodb:LeadingKeys": "false"},
-        }),
+        statement("ProcessQueuedSources", "dynamodb:PutItem", table, queue_only),
     )
     deployment = policy(
         statement("CreateOnlyNamedProjectBuckets", "s3:CreateBucket", bucket_arns,
@@ -148,7 +175,7 @@ def identity_policies(account, ids=None):
             "cognito-idp:DeleteManagedLoginBranding",
         ], pool),
         statement("ReadCognitoDomainMetadata", "cognito-idp:DescribeUserPoolDomain", "*", region),
-        statement("ManageOnlyApiFunction", [
+        statement("ManageOnlyProjectFunctions", [
             "lambda:CreateFunction", "lambda:GetFunction", "lambda:GetFunctionConfiguration",
             "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:DeleteFunction",
             "lambda:PublishVersion", "lambda:ListVersionsByFunction", "lambda:CreateAlias", "lambda:GetAlias",
@@ -157,12 +184,22 @@ def identity_policies(account, ids=None):
             "lambda:PutFunctionConcurrency", "lambda:DeleteFunctionConcurrency",
             "lambda:GetRuntimeManagementConfig", "lambda:PutRuntimeManagementConfig",
             "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionRecursionConfig",
-            "lambda:PutFunctionRecursionConfig",
-        ], [function, function + ":*"]),
+            "lambda:PutFunctionRecursionConfig", "lambda:GetFunctionScalingConfig",
+        ], [function, function + ":*", worker, worker + ":*"]),
+        statement("LimitWorkerStarts", [
+            "lambda:PutFunctionEventInvokeConfig", "lambda:GetFunctionEventInvokeConfig",
+            "lambda:UpdateFunctionEventInvokeConfig", "lambda:DeleteFunctionEventInvokeConfig",
+        ], [worker, worker + ":*"]),
+        statement("OnlyEventBridgeMayInvokeWorker", "lambda:AddPermission", [worker, worker + ":*"],
+                  {"StringEquals": {"lambda:Principal": "events.amazonaws.com"}}),
+        statement("ManageWorkerSchedule", [
+            "events:PutRule", "events:DescribeRule", "events:DeleteRule", "events:PutTargets", "events:RemoveTargets",
+            "events:ListTargetsByRule", "events:ListTagsForResource", "events:TagResource", "events:UntagResource",
+        ], schedule),
         statement("OnlyApiGatewayMayInvoke", "lambda:AddPermission", [function, function + ":*"],
                   {"StringEquals": {"lambda:Principal": "apigateway.amazonaws.com"}}),
-        statement("ReadRuntimeRole", "iam:GetRole", role(RUNTIME)),
-        statement("PassOnlyApiRuntimeRole", "iam:PassRole", role(RUNTIME),
+        statement("ReadFunctionRoles", "iam:GetRole", [role(RUNTIME), role(WORKER)]),
+        statement("PassOnlyFunctionRoles", "iam:PassRole", [role(RUNTIME), role(WORKER)],
                   {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}}),
         # Actions CloudFormation's AWS::DynamoDB::Table handler uses for a plain on-demand
         # table (no streams, replicas, imports, or customer-managed keys).
@@ -173,9 +210,10 @@ def identity_policies(account, ids=None):
             "dynamodb:DescribeContributorInsights", "dynamodb:DescribeKinesisStreamingDestination",
             "dynamodb:GetResourcePolicy",
         ], table),
-        statement("ManageApiLogGroup", ["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
-            "logs:ListTagsLogGroup", "logs:TagLogGroup", "logs:UntagLogGroup"], log + ":*"),
-        statement("TagApiLogGroup", ["logs:TagResource", "logs:UntagResource", "logs:ListTagsForResource"], log),
+        statement("ManageFunctionLogGroups", ["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:DeleteRetentionPolicy",
+            "logs:ListTagsLogGroup", "logs:TagLogGroup", "logs:UntagLogGroup"], [log + ":*", worker_log + ":*"]),
+        statement("TagFunctionLogGroups", ["logs:TagResource", "logs:UntagResource", "logs:ListTagsForResource"],
+                  [log, worker_log]),
         statement("FindLogGroupMetadata", "logs:DescribeLogGroups", "*", region),
         statement("ManageProjectAlarms", ["cloudwatch:PutMetricAlarm", "cloudwatch:DescribeAlarms", "cloudwatch:DeleteAlarms",
             "cloudwatch:ListTagsForResource", "cloudwatch:TagResource", "cloudwatch:UntagResource"], alarm),
@@ -186,6 +224,18 @@ def identity_policies(account, ids=None):
                                                "dynamodb:DeleteItem", "dynamodb:Query"], table),
         statement("WriteOnlyApiLogs", ["logs:CreateLogStream", "logs:PutLogEvents"], log + ":log-stream:*"),
     )
+    # The queue worker prepares, voices, and publishes queued sources. It cannot delete
+    # anything, touch readers' positions and notes, or reach the site or code buckets.
+    queue_worker = policy(
+        statement("ProcessQueueAndLedger", ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"], table, queue_only),
+        statement("ListOnlyPublishedAndWorkPrefixes", "s3:ListBucket", content,
+                  {"StringLike": {"s3:prefix": ["library/*", "documents/*", "work/*"]}}),
+        statement("PublishDocumentsAndSaveWork", ["s3:GetObject", "s3:PutObject"],
+                  [content + "/library/*", content + "/documents/*", content + "/work/*"]),
+        statement("SpeechInOregon", ["polly:DescribeVoices", "polly:SynthesizeSpeech"], "*", region),
+        *model_statements(account),
+        statement("WriteOnlyWorkerLogs", ["logs:CreateLogStream", "logs:PutLogEvents"], worker_log + ":log-stream:*"),
+    )
     conditional_statements = {
         "DistributionId": {"RefreshSite", "ManageExistingDistribution"},
         "OriginAccessControlId": {"ManageExistingOriginAccessControl"},
@@ -195,10 +245,11 @@ def identity_policies(account, ids=None):
     omitted = set().union(*(sids for key, sids in conditional_statements.items() if key not in ids))
     for doc in (builder, deployment):
         doc["Statement"] = [s for s in doc["Statement"] if s["Sid"] not in omitted]
-    for name, doc in ((BUILDER, builder), (DEPLOYER, deployment), (RUNTIME, runtime)):
+    policies = {BUILDER: builder, DEPLOYER: deployment, RUNTIME: runtime, WORKER: queue_worker}
+    for name, doc in policies.items():
         if len(compact(doc)) > 10240:
             raise ValueError(f"Inline policy for {name} exceeds IAM's aggregate 10,240-character limit")
-    return {BUILDER: builder, DEPLOYER: deployment, RUNTIME: runtime}
+    return policies
 
 
 def write_json(path, value):
@@ -214,7 +265,7 @@ def render(directory, account, source_arn, source_user, ids=None):
     write_json(directory / "source-assume-role.json", policy(statement("AssumeOnlyProjectBuilder", "sts:AssumeRole",
                                                                     f"arn:aws:iam::{account}:role/{BUILDER}")))
     write_json(directory / "scope.json", {"account": account, "region": REGION, "source_principal": source_arn,
-                                        "resource_bindings": ids or {}, "creates": [BUILDER, DEPLOYER, RUNTIME]})
+                                        "resource_bindings": ids or {}, "creates": [BUILDER, DEPLOYER, RUNTIME, WORKER]})
     (directory / "builder-profile.txt").write_text(
         f"[profile dense-reader-builder]\nrole_arn = arn:aws:iam::{account}:role/{BUILDER}\n"
         f"source_profile = codex-bootstrap\nregion = {REGION}\n"
@@ -255,6 +306,15 @@ def simulation_cases(account, ids=None):
     stack = f"arn:aws:cloudformation:{REGION}:{account}:stack/{APP_STACK}/example"
     api = f"arn:aws:apigateway:{REGION}::/apis/{ids.get('HttpApiId', 'UNBOUND')}"
     content = f"arn:aws:s3:::{own['content']}/documents/test/v1/audio.mp3"
+    work = f"arn:aws:s3:::{own['content']}/work/example/policy.json"
+    table = f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state"
+    api_function = f"arn:aws:lambda:{REGION}:{account}:function:dense-reader-dev-api"
+    worker = f"arn:aws:lambda:{REGION}:{account}:function:{WORKER_FUNCTION}"
+    schedule = f"arn:aws:events:{REGION}:{account}:rule/{WORKER_SCHEDULE}"
+    profile = f"arn:aws:bedrock:{REGION}:{account}:inference-profile/us.{MODEL}"
+    model = f"arn:aws:bedrock:us-east-1::foundation-model/{MODEL}"
+    other_model = "arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-6-sol"
+    queue, reader = {"dynamodb:LeadingKeys": ["QUEUE"]}, {"dynamodb:LeadingKeys": ["USER#someone#DOC#paper"]}
     return [
         (BUILDER, "cloudformation:CreateChangeSet", stack, cfn, True),
         (BUILDER, "cloudformation:CreateChangeSet", stack, {}, False),
@@ -293,6 +353,40 @@ def simulation_cases(account, ids=None):
         (BUILDER, "dynamodb:DeleteItem", f"arn:aws:dynamodb:{REGION}:{account}:table/dense-reader-dev-state",
          {"dynamodb:LeadingKeys": ["QUEUE"]}, False),
         (RUNTIME, "sts:AssumeRole", role(BUILDER), {}, False),
+        *[case for name in (BUILDER, WORKER) for case in (
+            (name, "bedrock:InvokeModel", profile, {}, True),
+            (name, "bedrock:InvokeModel", model, {"bedrock:InferenceProfileArn": profile}, True),
+            (name, "bedrock:InvokeModel", model, {}, False),
+            (name, "bedrock:InvokeModel", other_model, {"bedrock:InferenceProfileArn": profile}, False),
+        )],
+        (RUNTIME, "bedrock:InvokeModel", profile, {}, False),
+        (BUILDER, "s3:GetObject", work, {}, True),
+        (BUILDER, "s3:PutObject", work, {}, False),
+        (RUNTIME, "s3:GetObject", work, {}, False),
+        (WORKER, "s3:PutObject", work, {}, True),
+        (WORKER, "s3:PutObject", content, {}, True),
+        (WORKER, "s3:DeleteObject", content, {}, False),
+        (WORKER, "s3:PutObject", f"arn:aws:s3:::{own['site']}/index.html", {}, False),
+        (WORKER, "s3:PutObject", f"arn:aws:s3:::{own['deploy']}/releases/worker.zip", {}, False),
+        (WORKER, "dynamodb:PutItem", table, queue, True),
+        (WORKER, "dynamodb:Query", table, queue, True),
+        (WORKER, "dynamodb:Query", table, reader, False),
+        (WORKER, "dynamodb:PutItem", table, reader, False),
+        (WORKER, "dynamodb:PutItem", table, {}, False),
+        (WORKER, "dynamodb:DeleteItem", table, queue, False),
+        (WORKER, "polly:DescribeVoices", "*", region, True),
+        (WORKER, "polly:SynthesizeSpeech", "*", region, True),
+        (WORKER, "sts:AssumeRole", role(BUILDER), {}, False),
+        (BUILDER, "iam:PassRole", role(WORKER), {"iam:PassedToService": "lambda.amazonaws.com"}, False),
+        (DEPLOYER, "iam:PassRole", role(WORKER), {"iam:PassedToService": "lambda.amazonaws.com"}, True),
+        (DEPLOYER, "iam:PassRole", role(WORKER), {"iam:PassedToService": "events.amazonaws.com"}, False),
+        (DEPLOYER, "lambda:CreateFunction", worker, {}, True),
+        (DEPLOYER, "lambda:AddPermission", worker, {"lambda:Principal": "events.amazonaws.com"}, True),
+        (DEPLOYER, "lambda:AddPermission", worker, {"lambda:Principal": "apigateway.amazonaws.com"}, False),
+        (DEPLOYER, "lambda:AddPermission", api_function, {"lambda:Principal": "events.amazonaws.com"}, False),
+        (DEPLOYER, "lambda:InvokeFunction", worker, {}, False),
+        (DEPLOYER, "events:PutRule", schedule, {}, True),
+        (DEPLOYER, "events:PutRule", schedule.replace(WORKER_SCHEDULE, "unrelated"), {}, False),
     ]
 
 
@@ -345,7 +439,7 @@ def apply(session, account, source_user, directory, ids=None, update_existing=Fa
         raise RuntimeError("Source principal is not an IAM user in the expected account")
     policies = render(directory, account, source_arn, source_user, ids)
     principals = {BUILDER: {"AWS": source_arn}, DEPLOYER: {"Service": "cloudformation.amazonaws.com"},
-                  RUNTIME: {"Service": "lambda.amazonaws.com"}}
+                  RUNTIME: {"Service": "lambda.amazonaws.com"}, WORKER: {"Service": "lambda.amazonaws.com"}}
     expected_source = policy(statement("AssumeOnlyProjectBuilder", "sts:AssumeRole",
                                        f"arn:aws:iam::{account}:role/{BUILDER}"))
     existing = {}
@@ -432,7 +526,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, default=Path("aws-role-setup"))
     parser.add_argument("--bindings-json", type=Path, help="Optional actual IDs of already-provisioned project resources")
     parser.add_argument("--update-existing", action="store_true", help="Apply reviewed changes to policies on roles owned by this script")
-    parser.add_argument("--apply", action="store_true", help="Create only the three IAM roles, inline policies, and one source-user AssumeRole grant")
+    parser.add_argument("--apply", action="store_true", help="Create only the four IAM roles, inline policies, and one source-user AssumeRole grant")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"\d{12}", args.account_id):
         parser.error("--account-id must contain exactly 12 digits")

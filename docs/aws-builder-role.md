@@ -39,7 +39,10 @@ flowchart LR
     Builder --> Polly[Bounded local Polly synthesis]
 ```
 
-The administrator setup creates only these three roles and a narrow source-user
+A fourth role, `DenseReaderQueueWorkerRole`, is for the cloud queue worker (written
+2026-12-28, not applied yet); see “Queue worker permission specification”.
+
+The administrator setup creates only these roles and a narrow source-user
 AssumeRole grant. Hosting resources are provisioned separately. Initial policies
 cover explicitly named project resources; grants for CloudFront, HTTP API, and
 Cognito are omitted until their IDs can be supplied. An administrator must bind
@@ -49,9 +52,10 @@ application stack contains no IAM resources.
 The builder trusts exactly the local source principal verified by STS. It can
 pass only `DenseReaderDeploymentRole` to `cloudformation.amazonaws.com`.
 The deployment role trusts CloudFormation and can pass only
-`DenseReaderApiRuntimeRole` to `lambda.amazonaws.com`. The runtime role trusts
-Lambda. Neither builder nor deployment role can create users/keys/roles, change
-trust, attach policies, modify its own grants, or directly assume another role.
+`DenseReaderApiRuntimeRole` and `DenseReaderQueueWorkerRole` to
+`lambda.amazonaws.com`. Those two roles trust Lambda. Neither builder nor deployment
+role can create users/keys/roles, change trust, attach policies, modify its own
+grants, or directly assume another role.
 
 CloudFormation stack operators can use an attached service role's power even
 without a fresh PassRole check. Therefore the deployment role itself must be
@@ -77,6 +81,8 @@ that deployed code preserves application data or that local code obeys a budget.
 | Local speech | `polly:SynthesizeSpeech`, `polly:DescribeVoices` | `Resource: "*"`, requested region `us-west-2`; caller-enforced estimates and spending allowances |
 | Export notes and read the queue | DynamoDB `GetItem`, `Query` | Exact state table |
 | Process the queue and keep the spend ledger | DynamoDB `PutItem` | Exact state table, only items whose partition key is `QUEUE` (`dynamodb:LeadingKeys`, which must be present) |
+| Write narration policies | `bedrock:InvokeModel` | GPT-6 Luna only, through its US inference profile (not applied yet) |
+| Diagnose the cloud worker | S3 list/get under `work/` | Exact private content bucket; read-only (not applied yet) |
 | Refresh web assets | CloudFront invalidations/status reads | Deferred until an actual distribution ID is bound |
 | Diagnose failures | CloudWatch log stream/event reads and relevant alarm reads | Project log groups and supported alarm scopes |
 
@@ -113,7 +119,8 @@ and IAM are global, so a blanket regional deny would be inappropriate.
 | Lambda | API function, versions, alias, concurrency and invocation policy | One named function and API Gateway service principal; the application template must set the actual invocation source API |
 | DynamoDB | Progress table, recovery settings and tags | Exact table and supported backup resources; no item access for provisioning |
 | CloudWatch | Log group/retention and alarms | Exact project log-group/alarm names |
-| IAM | Read/pass runtime role | Exact runtime-role ARN; pass only to Lambda; no IAM mutation |
+| Queue worker (not applied yet) | Worker function, its asynchronous-start limits and log group; EventBridge rule | One named function, which only EventBridge may be allowed to invoke; one named rule |
+| IAM | Read/pass the API and worker roles | Exact role ARNs; pass only to Lambda; no IAM mutation |
 
 Use `DeletionPolicy` and `UpdateReplacePolicy` retention for persistent resources.
 The IAM-only setup creates no bootstrap stack. Keep the roles and any later
@@ -154,8 +161,19 @@ precreated log group. Add Query only if the chosen access pattern actually needs
 it. Cognito JWT authorization does not require user-pool administration by the API.
 
 It receives no Polly, IAM, CloudFormation, or secret-management permissions.
-LLM invocation, ECS/Fargate, EC2/VPC, SQS, ECR, CodeBuild, Route 53/domain purchase,
-and custom KMS keys are outside every role's initial scope.
+
+## Queue worker permission specification
+
+The cloud queue worker ([queue-without-the-computer.md](queue-without-the-computer.md))
+reads and writes only items whose partition key is `QUEUE` in the state table (queued
+sources and the spend ledger), so it cannot reach readers' positions or notes. It
+reads and writes the library catalog, document bundles, and `work/` files in the
+content bucket, calls Polly in `us-west-2` and GPT-6 Luna, and writes its own logs. It
+deletes nothing and has no IAM, CloudFormation, site, or code access.
+
+LLM invocation by the API, or of any model other than GPT-6 Luna, ECS/Fargate,
+EC2/VPC, SQS, ECR, CodeBuild, Route 53/domain purchase, and custom KMS keys are
+outside every role's scope.
 
 ## Concrete handoff and validation
 

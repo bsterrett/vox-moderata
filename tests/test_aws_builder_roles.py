@@ -62,7 +62,8 @@ def test_permission_boundaries(role, action, resource, context, allowed):
 
 def test_only_fixed_passroles_and_no_iam_administration():
     policies = bootstrap.identity_policies(ACCOUNT, IDS)
-    allowed_iam = {bootstrap.BUILDER: {"iam:PassRole"}, bootstrap.DEPLOYER: {"iam:GetRole", "iam:PassRole"}, bootstrap.RUNTIME: set()}
+    allowed_iam = {bootstrap.BUILDER: {"iam:PassRole"}, bootstrap.DEPLOYER: {"iam:GetRole", "iam:PassRole"}, bootstrap.RUNTIME: set(),
+                   bootstrap.WORKER: set()}
     for role, document in policies.items():
         actions = {a for s in document["Statement"] for a in values(s["Action"])}
         assert {a for a in actions if a.startswith("iam:")} == allowed_iam[role]
@@ -213,8 +214,8 @@ def test_apply_only_writes_iam_roles_and_one_existing_user_grant(tmp_path, monke
     skip_remote_policy_checks(monkeypatch)
     session = FakeIAMSession()
     bootstrap.apply(session, ACCOUNT, "codex-bootstrap", tmp_path)
-    assert session.writes.count("create_role") == 3
-    assert session.writes.count("put_role_policy") == 3
+    assert session.writes.count("create_role") == 4
+    assert session.writes.count("put_role_policy") == 4
     assert session.writes.count("put_user_policy") == 1
     assert session.clients == ["sts", "iam"]
     source = session.roles[bootstrap.BUILDER]["AssumeRolePolicyDocument"]["Statement"][0]["Principal"]
@@ -222,6 +223,23 @@ def test_apply_only_writes_iam_roles_and_one_existing_user_grant(tmp_path, monke
     session.writes.clear()
     bootstrap.apply(session, ACCOUNT, "codex-bootstrap", tmp_path)
     assert session.writes == [], "An unchanged rerun must not rewrite policies"
+
+
+def test_an_update_adds_the_worker_role_and_changes_only_what_differs(tmp_path, monkeypatch):
+    skip_remote_policy_checks(monkeypatch)
+    session = FakeIAMSession()
+    bootstrap.apply(session, ACCOUNT, "codex-bootstrap", tmp_path)
+    # As the account was before the queue worker: three roles, and an older builder policy.
+    del session.roles[bootstrap.WORKER], session.role_policies[bootstrap.WORKER]
+    session.role_policies[bootstrap.BUILDER] = {"Version": "2012-10-17", "Statement": []}
+    session.writes.clear()
+    with pytest.raises(RuntimeError, match="--update-existing"):
+        bootstrap.apply(session, ACCOUNT, "codex-bootstrap", tmp_path)
+    assert session.writes == []
+    bootstrap.apply(session, ACCOUNT, "codex-bootstrap", tmp_path, update_existing=True)
+    assert session.writes == ["put_role_policy", "create_role", "put_role_policy"]
+    trust = session.roles[bootstrap.WORKER]["AssumeRolePolicyDocument"]["Statement"][0]["Principal"]
+    assert trust == {"Service": "lambda.amazonaws.com"}
 
 
 def test_unrelated_role_collision_stops_before_any_write(tmp_path, monkeypatch):
