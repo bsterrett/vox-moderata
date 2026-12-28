@@ -39,8 +39,9 @@ flowchart LR
     Builder --> Polly[Bounded local Polly synthesis]
 ```
 
-A fourth role, `DenseReaderQueueWorkerRole`, is for the cloud queue worker (written
-2026-12-28, not applied yet); see “Queue worker permission specification”.
+A fourth role, `DenseReaderQueueWorkerRole`, is for the cloud queue worker
+(created 2026-12-28; the worker itself is not deployed yet); see “Queue worker
+permission specification”.
 
 The administrator setup creates only these roles and a narrow source-user
 AssumeRole grant. Hosting resources are provisioned separately. Initial policies
@@ -81,8 +82,8 @@ that deployed code preserves application data or that local code obeys a budget.
 | Local speech | `polly:SynthesizeSpeech`, `polly:DescribeVoices` | `Resource: "*"`, requested region `us-west-2`; caller-enforced estimates and spending allowances |
 | Export notes and read the queue | DynamoDB `GetItem`, `Query` | Exact state table |
 | Process the queue and keep the spend ledger | DynamoDB `PutItem` | Exact state table, only items whose partition key is `QUEUE` (`dynamodb:LeadingKeys`, which must be present) |
-| Write narration policies | `bedrock:InvokeModel` | GPT-6 Luna only, through its US inference profile (not applied yet) |
-| Diagnose the cloud worker | S3 list/get under `work/` | Exact private content bucket; read-only (not applied yet) |
+| Write narration policies | `bedrock:InvokeModel` | GPT-6 Luna only, through its US inference profile |
+| Diagnose the cloud worker | S3 list/get under `work/` | Exact private content bucket; read-only |
 | Refresh web assets | CloudFront invalidations/status reads | Deferred until an actual distribution ID is bound |
 | Diagnose failures | CloudWatch log stream/event reads and relevant alarm reads | Project log groups and supported alarm scopes |
 
@@ -119,7 +120,7 @@ and IAM are global, so a blanket regional deny would be inappropriate.
 | Lambda | API function, versions, alias, concurrency and invocation policy | One named function and API Gateway service principal; the application template must set the actual invocation source API |
 | DynamoDB | Progress table, recovery settings and tags | Exact table and supported backup resources; no item access for provisioning |
 | CloudWatch | Log group/retention and alarms | Exact project log-group/alarm names |
-| Queue worker (not applied yet) | Worker function, its asynchronous-start limits and log group; EventBridge rule | One named function, which only EventBridge may be allowed to invoke; one named rule |
+| Queue worker | Worker function, its asynchronous-start limits and log group; EventBridge rule | One named function, which only EventBridge may be allowed to invoke; one named rule |
 | IAM | Read/pass the API and worker roles | Exact role ARNs; pass only to Lambda; no IAM mutation |
 
 Use `DeletionPolicy` and `UpdateReplacePolicy` retention for persistent resources.

@@ -959,14 +959,15 @@ of reserving a document's estimate. Owner approval of any reader's source in the
 reader takes effect once the API and site are deployed.
 
 Update 2026-12-28: the GPT-6 Luna adapter, the cloud worker and its package, the
-stack's worker and schedule, and the role changes are built and tested, but none is
-applied or deployed; “Turning it on” in the proposal lists the steps. Claude still
-writes policies by default until a paid trial of GPT-6 Luna has been compared with a
-saved policy. The worker is off unless the hosting settings turn it on, and starts
-with the owner's sources only, so an invited reader's document cannot reach GPT-6
-Luna through it before the owner has checked the terms and told them. The first two
-PDFs were queued that day, half of all sources so far, which raises the priority of
-stage 3.
+stack's worker and schedule, and the role changes are built and tested. The owner
+applied the role changes that day; the worker is not deployed. “Turning it on” in the
+proposal lists the steps. Claude still writes policies by default until a paid trial
+of GPT-6 Luna has been compared with a saved policy. The worker is off unless the
+hosting settings turn it on, and starts with the owner's sources only, so an invited
+reader's document cannot reach GPT-6 Luna through it before the owner has checked the
+terms and told them. The first two PDFs were queued that day, half of all sources so
+far, which raises the priority of stage 3. The account's first call to GPT-6 Luna
+accepts OpenAI's licence, so the owner makes it, as administrator, before the trial.
 
 ## Open
 

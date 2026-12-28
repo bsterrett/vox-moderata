@@ -30,7 +30,6 @@ CACHE_WRITE_USD_PER_MILLION = 0.1375
 OUTPUT_USD_PER_MILLION = 0.55
 MAX_PROMPT_CHARACTERS = 400_000
 MAX_OUTPUT_TOKENS = 32_000
-EFFORT = "medium"
 # A schema's first use can take over a minute to prepare, before any reasoning.
 READ_TIMEOUT_SECONDS = 300
 BUSY_CODES = {"ThrottlingException", "ServiceUnavailableException", "ModelNotReadyException"}
@@ -89,12 +88,11 @@ class BedrockAsk:
     """The ``ask`` function `policy_writer.write_policy` calls, paid for by one queue item or document."""
 
     def __init__(self, client, ledger: SpendLedger, *, document: str, queue_item_id: str | None = None,
-                 effort: str = EFFORT, max_output_tokens: int = MAX_OUTPUT_TOKENS, sleep=time.sleep) -> None:
+                 max_output_tokens: int = MAX_OUTPUT_TOKENS, sleep=time.sleep) -> None:
         self.client = client
         self.ledger = ledger
         self.document = document
         self.queue_item_id = queue_item_id
-        self.effort = effort
         self.max_output_tokens = max_output_tokens
         self.sleep = sleep
 
@@ -134,8 +132,9 @@ class BedrockAsk:
             "modelId": model,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
             "inferenceConfig": {"maxTokens": self.max_output_tokens},
+            # Reasoning effort is left at the model's default, "medium": AWS does not document
+            # which Converse field sets it for OpenAI's models (checked 2026-12-28).
             "outputConfig": {
-                "effort": self.effort,
                 "textFormat": {"type": "json_schema", "structure": {"jsonSchema": {
                     "name": "narration_policy", "schema": json.dumps(schema, separators=(",", ":")),
                 }}},

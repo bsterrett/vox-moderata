@@ -7,8 +7,9 @@ narration policies”. The glossary's *Processing queue*, *Queue worker*, and
 
 Progress on 2026-12-28: stage 1's steps 1 and 2 are built, and the ledger is live.
 Step 3 and stage 2 are built and tested but not deployed, so **the owner's computer
-still processes the queue**. “Turning it on” lists what remains. Stage 3 is not
-started.
+still processes the queue**. The roles they need were applied the same day; the
+model's licence and the paid trial come next. “Turning it on” lists what remains.
+Stage 3 is not started.
 
 ## Why
 
@@ -235,31 +236,46 @@ What Bedrock's model card for GPT-6 Luna says, as of 2026-12-08:
   must be an object with every field required and `additionalProperties` false,
   which the existing schemas already are. The adapter treats a refusal or an
   incomplete answer as a failed request, as it treats an unstructured answer now.
-- **Reasoning effort.** `none` through `max`; the default is `medium`. The
-  adapter sets it explicitly so it is visible, in Converse's `outputConfig.effort`.
-  The card does not say which Converse field carries it, so the trial must confirm
-  this one is accepted.
+- **Reasoning effort.** `none` through `max`; the default is `medium`, which is the
+  level wanted, so the adapter leaves it unset. Converse has an
+  `outputConfig.effort` field, but no AWS page says OpenAI's models accept it
+  (checked 2026-12-28).
 - **Permissions.** `bedrock:InvokeModel` on the inference profile and on the
   account's default Bedrock project, as the card lists them, and on the model itself
   in the three Regions, only through that profile, as Bedrock's guide to cross-Region
-  inference describes. The card also names
-  an AWS Marketplace product and licence; an administrator may need to accept it
-  once when the model is first used.
+  inference describes. The model is an AWS Marketplace product sold by OpenAI. The
+  account's [first call](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)
+  accepts OpenAI's licence and starts the subscription, which needs Marketplace
+  permissions that only an administrator has. No project role gets them.
 - **Price.** USD 0.11 per million input tokens and USD 0.55 per million output
   tokens on the US profile, for requests up to 272,000 input tokens. A policy
   request is small; even 20,000 input and 10,000 output tokens, reasoning
   included, cost under one cent.
 
-The card does not say whether OpenAI receives the request content, or how long
-anything is retained. Check Bedrock's terms for this model before invited readers'
-sources are sent to it; see “Privacy and visibility”.
+What AWS says about request content (read 2026-12-28):
+
+- Bedrock
+  [does not share it with model providers](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html),
+  OpenAI included, and [does not use it](https://aws.amazon.com/bedrock/faqs/) to
+  improve the base models.
+- AWS keeps a request and its answer for up to 30 days if an
+  [automated abuse check](https://docs.aws.amazon.com/bedrock/latest/userguide/abuse-detection.html)
+  flags it. Turning that off
+  ([zero data retention](https://docs.aws.amazon.com/bedrock/latest/userguide/openai-zdr.html))
+  requires a paid AWS support plan.
+- [OpenAI's licence](https://aws.amazon.com/legal/bedrock/third-party-models/) for its
+  models on Bedrock makes the account holder responsible for having the right to
+  send the text, and for what other users of the application do with the model.
+
+Invited readers are told before their sources are sent to it; see “Privacy and
+visibility”.
 
 ## Permissions
 
 An administrator creates these in a CloudShell session, as with the existing
 roles; the application stack still contains no IAM resources.
 [create_aws_builder_roles.py](../tools/create_aws_builder_roles.py) has them all
-since 2026-12-28; they are not applied yet.
+since 2026-12-28, and an administrator applied them that day.
 
 - **New `DenseReaderQueueWorkerRole`,** trusted by Lambda:
   - DynamoDB `Query`, `GetItem`, and `PutItem` on the state table, only for the
@@ -294,8 +310,8 @@ choosing a provider. Invited readers were told their documents go to AWS, Polly,
 and Claude. With this change, part of each document (its title, headings, the
 opening words under each heading, and its LaTeX expressions) goes to OpenAI's
 GPT-6 Luna through AWS instead of to Claude. The owner tells invited readers
-before their sources are processed this way, after checking Bedrock's terms for
-the model (see “The AI step”). Captures and working files are
+before their sources are processed this way; “The AI step” says what AWS shares and
+keeps. Captures and working files are
 private reader data: they stay in the private content bucket (never the site
 bucket) and expire under the lifecycle rule. The worker's logs keep to item IDs
 and short messages, with the same short retention as the API's logs.
@@ -360,7 +376,7 @@ sets its conditions.
    source, and invited readers still see only their own items. (Built
    2026-12-08; needs a deployment of the API and site.)
 3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer. (Built
-   2026-12-28; the trial, `dense-reader try-policy`, needs the builder's new grant.)
+   2026-12-28; the trial, `dense-reader try-policy`, waits for the model's licence.)
    Tests: the existing policy validation tests, provider attribution naming
    OpenAI through Amazon Bedrock, plus a refusal and an incomplete answer treated
    as failures. Then one paid trial on an already-published
@@ -387,11 +403,9 @@ sets its conditions.
 
 In this order; each step leaves the computer working as it does today.
 
-1. **Owner:** check Bedrock's terms for GPT-6 Luna: whether OpenAI receives or keeps
-   request content.
-2. **Administrator, in CloudShell:** apply the new role script, as in
-   [aws-builder-setup.md](aws-builder-setup.md) (“Role updates”). Then check the
-   account's Lambda limit:
+1. **Administrator, in CloudShell:** apply the new role script, as in
+   [aws-builder-setup.md](aws-builder-setup.md) (“Role updates”); done 2026-12-28. Then
+   check the account's Lambda limit:
 
    ```bash
    aws lambda get-account-settings --region us-west-2 --query AccountLimit
@@ -400,9 +414,19 @@ In this order; each step leaves the computer working as it does today.
    The worker reserves one concurrent run and AWS keeps at least 10 unreserved, so
    `ConcurrentExecutions` must be 11 or more. Some newer accounts start at 10; if so,
    request a higher quota before step 4, or the deployment fails and rolls back.
-3. **Agent:** one paid trial, under a cent, on a source that already has a policy.
-   It compares the two and changes nothing published. If Bedrock refuses the
-   model until its Marketplace terms are accepted, an administrator accepts them.
+2. **Owner, in the same CloudShell:** read
+   [OpenAI's licence for Bedrock](https://aws.amazon.com/legal/bedrock/third-party-models/)
+   and what “The AI step” says about request content. Making the model's first call
+   accepts the licence for the account; this one costs well under a cent:
+
+   ```bash
+   aws bedrock-runtime converse --region us-west-2 --model-id us.openai.gpt-6-luna --messages '[{"role":"user","content":[{"text":"Reply with the word ready."}]}]' --inference-config maxTokens=500
+   ```
+
+   It is outside the spend ledger, which records only the application's requests. AWS
+   may take up to 15 minutes to finish the subscription.
+3. **Agent:** one paid trial, about two cents at most, on a source that already has a
+   policy. It compares the two and changes nothing published.
 
    ```powershell
    uv run dense-reader try-policy --run-dir 'runs\queue\<item id>' --execute

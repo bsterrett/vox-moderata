@@ -181,15 +181,17 @@ only roles owned by this script and never changes their trust or other policies.
   a live check showed a write to the `QUEUE` partition reaching DynamoDB's
   condition check and one to a document's partition refused, with nothing stored.
 
-- **2026-12-28, cloud queue worker. Not applied yet.** Adds a fourth role,
+- **2026-12-28, cloud queue worker.** Adds a fourth role,
   `DenseReaderQueueWorkerRole`, for the cloud worker: the state table's `QUEUE`
   partition, published documents and `work/` files, Polly in `us-west-2`, GPT-6 Luna,
   and its own logs, with no deletion. The builder may call GPT-6 Luna, and may read
   `work/` and the worker's logs. The deployment role may pass the worker role to
   Lambda and manage the worker function and its five-minute schedule by exact name.
-  The API role is unchanged. 70 simulations. Apply it with the roles-only command
-  above; it creates the new role and updates the builder and deployment policies. Then
-  continue with [Turning it on](queue-without-the-computer.md#turning-it-on).
+  The API role is unchanged. Applied by the owner the same day with the roles-only
+  command above: policy validation reported no findings and 70 simulations passed. A
+  live check showed the builder listing `work/` and refused an ungranted prefix. The
+  builder's call to GPT-6 Luna is not tested yet; it needs the model's licence first
+  ([Turning it on](queue-without-the-computer.md#turning-it-on)).
 
 ## Verification limits
 

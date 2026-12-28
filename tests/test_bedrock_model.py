@@ -89,6 +89,7 @@ def test_the_request_matches_bedrocks_api_and_its_cost_goes_to_the_queue_item() 
 def test_the_schemas_follow_strict_modes_rules() -> None:
     client = FakeBedrock(_response())
     policy_writer.write_policy(_document(), model=LUNA_MODEL, provider=LUNA_PROVIDER, ask=_ask(client, _ledger()))
+    assert set(client.requests[0]["outputConfig"]) == {"textFormat"}  # effort has no documented field for this model
     form = client.requests[0]["outputConfig"]["textFormat"]
     schema = json.loads(form["structure"]["jsonSchema"]["schema"])  # Bedrock wants it as a string
     assert form["type"] == "json_schema" and schema["type"] == "object"
