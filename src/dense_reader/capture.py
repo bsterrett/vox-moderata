@@ -6,9 +6,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-from playwright.sync_api import sync_playwright
-
 from . import network_guard
 
 USER_AGENT = "DenseReaderResearch/0.1 (+local extraction quality study)"
@@ -84,6 +81,10 @@ def capture_rendered_url(url: str, destination: Path) -> CaptureMetadata:
     executable = installed_browser()
     if executable is None:
         raise RuntimeError("No supported installed Edge or Chrome executable was found")
+    # Imported here because the cloud worker has no browser and does not install Playwright.
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=str(executable), headless=True)
         context = browser.new_context(

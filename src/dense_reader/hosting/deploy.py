@@ -5,6 +5,10 @@ foundation stack's outputs (resource IDs, site address, and the owner's user
 ID) and, under `Readers`, the invited readers' user IDs with the short labels
 used in exports, such as {"<sub>": "R1"}. Email addresses are never stored here.
 Nothing here creates IAM resources or stores credentials.
+
+`CloudWorker` in the same file turns on the cloud queue worker: "owner" processes the
+owner's sources, "all" also the invited readers', and "paused" stops its schedule.
+Without it no worker is deployed.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -20,6 +25,7 @@ from .stack import REGION, STACK_NAME, TAGS, template
 
 SETTINGS_PATH = Path(".aws/dense-reader-hosting.json")
 DEPLOYMENT_ROLE = "DenseReaderDeploymentRole"
+CLOUD_WORKER_CHOICES = ("owner", "all", "paused")
 SETTINGS_KEYS = ("DistributionId", "DistributionDomainName", "HttpApiId", "HttpApiEndpoint", "UserPoolId", "OwnerSub")
 
 
@@ -33,6 +39,8 @@ def load_settings(path: Path = SETTINGS_PATH) -> dict:
     readers = settings.setdefault("Readers", {})
     if not isinstance(readers, dict) or settings["OwnerSub"] in readers:
         raise ValueError(f"{path}: Readers maps invited readers' user IDs to labels and excludes the owner")
+    if settings.get("CloudWorker") not in (None, *CLOUD_WORKER_CHOICES):
+        raise ValueError(f"{path}: CloudWorker must be one of {', '.join(CLOUD_WORKER_CHOICES)}, or left out")
     return settings
 
 
@@ -58,7 +66,15 @@ def stack_outputs(cloudformation) -> dict:
     return {item["OutputKey"]: item["OutputValue"] for item in stack.get("Outputs", [])}
 
 
-def deploy_stack(session, settings: dict, *, code_key: str = "", log=print) -> dict:
+def worker_parameters(settings: dict, worker_key: str) -> dict[str, str]:
+    """The stack's worker parameters for the `CloudWorker` setting."""
+    choice = settings.get("CloudWorker")
+    readers = ",".join(sorted(settings.get("Readers", {}))) if choice == "all" else ""
+    return {"WorkerCodeKey": worker_key, "WorkerReaderSubs": readers,
+            "WorkerState": "ENABLED" if choice in ("owner", "all") else "DISABLED"}
+
+
+def deploy_stack(session, settings: dict, *, code_key: str = "", worker_key: str = "", log=print) -> dict:
     """Create or update the stack through a change set run by the deployment role."""
     from botocore.exceptions import ClientError, WaiterError
 
@@ -75,6 +91,8 @@ def deploy_stack(session, settings: dict, *, code_key: str = "", log=print) -> d
                   for key in ("DistributionId", "DistributionDomainName", "HttpApiId", "UserPoolId", "OwnerSub")]
     parameters.append({"ParameterKey": "ReaderSubs", "ParameterValue": ",".join(sorted(settings.get("Readers", {})))})
     parameters.append({"ParameterKey": "CodeKey", "ParameterValue": code_key})
+    parameters += [{"ParameterKey": key, "ParameterValue": value}
+                   for key, value in worker_parameters(settings, worker_key).items()]
     name = f"deploy-{int(time.time())}"
     cloudformation.create_change_set(
         StackName=STACK_NAME,
@@ -197,16 +215,25 @@ def upload_api_code(session, deploy_bucket: str) -> str:
     return key
 
 
-def existing_deploy_bucket(cloudformation) -> str | None:
-    """The stack's code bucket, or None while the stack does not exist or never finished creating it."""
+def upload_worker_code(session, deploy_bucket: str) -> str:
+    from .worker_package import worker_package
+
+    with tempfile.TemporaryDirectory(prefix="dense-reader-worker-") as folder:
+        key, data = worker_package(Path(folder))
+    session.client("s3").put_object(Bucket=deploy_bucket, Key=key, Body=data, ContentType="application/zip")
+    return key
+
+
+def existing_outputs(cloudformation) -> dict:
+    """The stack's outputs; none while it does not exist, or never finished creating its code bucket."""
     from botocore.exceptions import ClientError
 
     try:
-        return stack_outputs(cloudformation).get("DeployBucket")
+        return stack_outputs(cloudformation)
     except ClientError as error:
         if "does not exist" not in str(error):
             raise
-        return None
+        return {}
 
 
 def deploy(session, settings: dict, *, log=print) -> dict:
@@ -217,10 +244,19 @@ def deploy(session, settings: dict, *, log=print) -> dict:
     Once the code bucket exists, the package goes up first and one change set
     updates everything; an unchanged deploy changes nothing.
     """
-    bucket = existing_deploy_bucket(session.client("cloudformation", region_name=REGION))
+    outputs = existing_outputs(session.client("cloudformation", region_name=REGION))
+    if outputs.get("QueueWorker") and not settings.get("CloudWorker"):
+        raise RuntimeError(f"The cloud queue worker is deployed but {SETTINGS_PATH} has no CloudWorker; "
+                           'set it to "paused" to stop the worker, or to "owner" or "all" to keep it running')
+    bucket = outputs.get("DeployBucket")
     if bucket is None:
         log("New stack, step 1: buckets, log group, and sign-in client")
         bucket = deploy_stack(session, settings, log=log)["DeployBucket"]
     code_key = upload_api_code(session, bucket)
-    log(f"Stack, API function, and routes ({code_key})")
-    return deploy_stack(session, settings, code_key=code_key, log=log)
+    worker_key = ""
+    if settings.get("CloudWorker"):
+        log("Building the queue worker's package")
+        worker_key = upload_worker_code(session, bucket)
+    log(f"Stack, API function, and routes ({code_key})"
+        + (f"; queue worker, {settings['CloudWorker']} ({worker_key})" if worker_key else ""))
+    return deploy_stack(session, settings, code_key=code_key, worker_key=worker_key, log=log)

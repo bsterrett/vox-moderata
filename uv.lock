@@ -320,6 +320,14 @@ dependencies = [
 dev = [
     { name = "pytest" },
 ]
+worker = [
+    { name = "beautifulsoup4" },
+    { name = "boto3" },
+    { name = "httpx" },
+    { name = "lxml" },
+    { name = "pysbd" },
+    { name = "trafilatura" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -337,6 +345,14 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.3,<10" }]
+worker = [
+    { name = "beautifulsoup4" },
+    { name = "boto3" },
+    { name = "httpx" },
+    { name = "lxml" },
+    { name = "pysbd" },
+    { name = "trafilatura" },
+]
 
 [[package]]
 name = "dill"

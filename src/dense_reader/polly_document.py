@@ -97,7 +97,13 @@ def synthesize_polly_document(
     ledger: SpendLedger,
     price_per_million_usd: float = DEFAULT_NEURAL_PRICE_PER_MILLION_USD,
     queue_item_id: str | None = None,
+    before_request=None,
 ) -> dict:
+    """Request the audio a run still lacks and describe all of it.
+
+    ``before_request`` is called before each paid request, and may raise to stop
+    there; the audio already saved is reused when the run continues.
+    """
     plan = plan_polly_document(document, run_dir, region=region, voice=voice)
     characters, cost = plan_cost_usd(plan, price_per_million_usd)
     if cost > max_cost_usd:
@@ -118,6 +124,8 @@ def synthesize_polly_document(
     for item in plan:
         if item["cached"]:
             continue
+        if before_request is not None:
+            before_request()
         text = item["unit"].spoken_text
         request_usd = round(len(text) * price_per_million_usd / 1_000_000, 6)
         ledger.charge(request_usd)  # refused if another run has used the allowance meanwhile

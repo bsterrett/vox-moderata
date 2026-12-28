@@ -101,7 +101,9 @@ the owner's computer”).
   renew the two-hour stale-claim clock. The worker then captures, has Claude
   write the narration policy, prepares narration, checks the Polly estimate
   against the per-document cap and allowance, synthesizes, builds section tracks,
-  and publishes. Working files stay in `runs/queue/<item id>/`.
+  and publishes. Working files stay in `runs/queue/<item id>/`. A cloud worker that
+  does the same for web pages is built but not deployed; see
+  [queue-without-the-computer.md](queue-without-the-computer.md).
 - **Permissions:** the builder role may put items only in the `QUEUE` partition;
   the runtime role already reads and writes the table.
 

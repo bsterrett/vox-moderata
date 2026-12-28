@@ -47,9 +47,10 @@ links); `process-queue` on the owner's computer prepares, voices, and publishes
 them (2026-11-17). The invited-reader API and site are live as of 2026-11-18,
 with one invited account configured. Each reader has their own library, positions,
 notes, and spending limits. The [invitation guide](docs/invite-a-reader.md)
-covers adding a reader. Not built yet: compressed audio, and running the queue
-automatically. Polly spending so far is about USD 1.95 of a USD 10
-allowance, kept in the spend ledger; the USD 50/month hosting target is a
+covers adding a reader. A cloud worker that runs the queue without the computer is
+built but not deployed ([what remains](docs/queue-without-the-computer.md#turning-it-on)).
+Not built yet: compressed audio, and PDF conversion in the cloud. Polly spending so
+far is about USD 2.50 of a USD 10 allowance, kept in the spend ledger; the USD 50/month hosting target is a
 planning and alert threshold.
 Unresolved choices are on the [decision log's Open list](docs/decisions.md#open).
 
@@ -179,7 +180,8 @@ uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document
 `process-queue` handles sources queued from the reader's library page, by the
 owner or an invited reader. It captures public sources,
 has Claude (through the `claude` command, with no tools) write its narration
-policy, prepares narration, and publishes it after Polly synthesis. A source
+policy (or GPT-6 Luna on Amazon Bedrock, with `--policy-provider bedrock`, once the
+builder role may call it), prepares narration, and publishes it after Polly synthesis. A source
 already prepared, including one published by hand, is reused. Queued pages
 that require live browser rendering stop for manual review. A source whose
 estimate is above `--max-document-usd` (default 2) waits for approval in the reader; an invited
@@ -195,6 +197,10 @@ uv run dense-reader process-queue --list
 uv run dense-reader process-queue
 ```
 
+`try-policy --run-dir 'runs\queue\<item id>'` has GPT-6 Luna write the policy of a
+source that already has one and compares the two; it asks only with `--execute`, and
+changes nothing published.
+
 `export-notes --document-id hidden-messages` writes feedback notes from every
 reader, labelled by reader, as Markdown into the ignored `runs/notes/`.
 `--kind research` or `all` exports the owner's notes only, unless `--reader R1`
@@ -206,7 +212,10 @@ Invited readers are added in an administrator session; see
 `hosting-deploy` creates or updates the `dense-reader-dev` stack through change
 sets run by the deployment role. Creating the stack takes two steps (storage and
 sign-in client, then the API function and routes); updates upload the API code
-first and take one step, so the reader keeps working during a deploy. Document
+first and take one step, so the reader keeps working during a deploy. It deploys the
+cloud queue worker only if `.aws/dense-reader-hosting.json` has `CloudWorker`:
+`"owner"` (the owner's sources), `"all"` (invited readers' too), or `"paused"`. Follow
+[Turning it on](docs/queue-without-the-computer.md#turning-it-on) first. Document
 bundles are immutable; the library catalog changes last.
 
 ### Rebuild after code changes

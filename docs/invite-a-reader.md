@@ -71,6 +71,12 @@ step 4 and keep it closed until the new API is deployed in step 5.
    - what phone and browser they use, since only Chrome on Android has been
      tested.
 
+Before setting `CloudWorker` to `"all"`, or running `process-queue --policy-provider
+bedrock` on an invited reader's sources, the owner checks Bedrock's terms for GPT-6
+Luna and tells each reader what changes: a document's title, headings, the opening
+words under each heading, and its formulas go to OpenAI's GPT-6 Luna through AWS
+instead of to Claude.
+
 For an installation already using per-reader state, run the deployment check
 before rerunning the copy. If it reports missing items, compare them with the
 owner first. A deletion made before the first migration receipt looks the same

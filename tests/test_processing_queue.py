@@ -351,6 +351,15 @@ class FakePipeline:
         self.published = []
         self.synthesized_caps = []
 
+    def begin(self, item, root):
+        pass
+
+    def finish(self, item, root, *, published):
+        return False
+
+    def check_time(self, step):
+        pass
+
     def resolve(self, item):
         return "html", item["url"]
 
@@ -362,7 +371,7 @@ class FakePipeline:
     def load(self, run_dir):
         return _document()
 
-    def write_policy(self, document, *, fragments=None, include_skip=True):
+    def write_policy(self, document, *, queue_item_id, fragments=None, include_skip=True):
         return ({"skip": self.policy["skip"], "on_demand": [], "readings": dict(self.policy["readings"]),
                  "reading_author": "Claude (test)"}, {"reported_cost_usd": 0.01})
 
@@ -558,9 +567,10 @@ def test_missing_readings_are_requested_once_more(tmp_path) -> None:
     requests = []
     original = pipeline.write_policy
 
-    def write_policy(document, *, fragments=None, include_skip=True):
+    def write_policy(document, *, queue_item_id, fragments=None, include_skip=True):
+        assert queue_item_id == item_id  # the item that pays for the request
         requests.append((fragments, include_skip))
-        policy, report = original(document, fragments=fragments, include_skip=include_skip)
+        policy, report = original(document, queue_item_id=queue_item_id, fragments=fragments, include_skip=include_skip)
         if fragments:
             policy["readings"] = {fragment: "x sub i" for fragment in fragments}
         return policy, report
@@ -569,6 +579,48 @@ def test_missing_readings_are_requested_once_more(tmp_path) -> None:
     process_queue(table, pipeline, _settings(tmp_path), worker="c", log=lambda _: None)
     assert table.items[("QUEUE", f"ITEM#{item_id}")]["status"] == "published"
     assert requests == [(None, True), (["\\(x_{i}\\)"], False)]
+
+
+def test_a_retry_reuses_the_policy_written_for_the_same_text(tmp_path) -> None:
+    table = _ledger_table()
+    item_id = _queued(table)
+    pipeline = FakePipeline(tmp_path)
+    asked, write_policy, publish = [], pipeline.write_policy, pipeline.publish
+    pipeline.write_policy = lambda document, **options: asked.append(document.slug) or write_policy(document, **options)
+
+    def fail_publish(*args):
+        raise OSError("publication interrupted")
+
+    def run():
+        table.items["QUEUE", f"ITEM#{item_id}"]["status"] = "queued"
+        process_queue(table, pipeline, _settings(tmp_path), worker="c", log=lambda _: None)
+        return table.items["QUEUE", f"ITEM#{item_id}"]["status"]
+
+    pipeline.publish = fail_publish
+    assert run() == "failed" and len(asked) == 1
+    assert asked[0].startswith("an-essay-")  # the policy and the ledger name the document
+    # A changed source needs a new policy; an unchanged one does not.
+    changed = _document(("Intro", "We set \\(x_{i}\\) to two.", "New heading", "Smith 2020."))
+    pipeline.policy["skip"] = []
+    load, pipeline.load = pipeline.load, lambda run_dir: changed
+    assert run() == "failed" and len(asked) == 2
+    pipeline.publish = publish
+    assert run() == "published" and len(asked) == 2
+    pipeline.load = load
+    assert run() == "published" and len(asked) == 3
+
+
+def test_an_invited_reader_is_not_shown_the_ledger_when_the_allowance_runs_out(tmp_path) -> None:
+    table = _ledger_table(allowance=1)
+    settings = _settings(tmp_path, owner_sub=OWNER)
+    pipeline = FakePipeline(tmp_path)
+    pipeline.write_policy = lambda document, **options: SpendLedger(table).charge(5)
+    ids = [_queued(table, url="https://example.org/a", submitted_by=FRIEND), _queued(table, url="https://example.org/b")]
+    process_queue(table, pipeline, settings, worker="c", log=lambda _: None)
+    friends, owners = (table.items["QUEUE", f"ITEM#{item_id}"] for item_id in ids)
+    assert friends["status"] == owners["status"] == "failed"
+    assert "ask the owner" in friends["message"] and "$" not in friends["message"]
+    assert "would pass the $1.00 allowance" in owners["message"] and "ledger allowance" in owners["message"]
 
 
 def test_policy_writer_keeps_only_valid_answers() -> None:

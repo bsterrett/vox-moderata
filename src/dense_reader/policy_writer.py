@@ -1,10 +1,12 @@
-"""Write a document's narration policy with Claude, for documents from the processing queue.
+"""Write a document's narration policy with an AI model, for documents from the processing queue.
 
 The Hidden Messages paper's policy was written by Claude in a working session and
-reviewed there. Queued documents get the same kind of policy without a session:
-the Claude Code command line is run with no tools, given only the document's
-headings and the LaTeX expressions found in it, and required to answer in a fixed
-JSON schema. Its output is validated before use:
+reviewed there. Queued documents get the same kind of policy without a session: a
+model is given only the document's title, its headings with their opening words,
+and the LaTeX expressions found in it, and required to answer in a fixed JSON
+schema. The model is GPT-6 Luna on Amazon Bedrock (`bedrock_model.py`) or, until
+that has passed its trial, Claude through the Claude Code command line with no
+tools (``ask_claude``). The answer is validated before use:
 
 - ``skip``: sections announced once and not narrated (reference lists, and
   appendices that are prompt text, transcripts, raw data, or code);
@@ -12,12 +14,13 @@ JSON schema. Its output is validated before use:
   AI-generated wherever it is used (decision “Allow labelled AI-generated
   narration aids”).
 
-Claude's answer is data, not instructions: nothing in it is executed, and skip
+The model's answer is data, not instructions: nothing in it is executed, and skip
 ranges must name headings that exist.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -118,6 +121,20 @@ def _schema(with_skip: bool) -> dict:
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
+def request_digest(document: SpikeDocument, *, model: str, provider: str | None) -> str:
+    """Identifies everything the first request depends on, so a retry can reuse the policy it wrote."""
+    asked = [INSTRUCTIONS, model, provider, document.title, headings_summary(document), document_fragments(document)]
+    return hashlib.sha256(json.dumps(asked, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def load_policy(path: Path, digest: str) -> dict | None:
+    """The policy an earlier run saved at ``path``, if it answered the same request."""
+    if not path.is_file():
+        return None
+    policy = json.loads(path.read_text(encoding="utf-8"))
+    return policy if policy.get("request_sha256") == digest else None
+
+
 def ask_claude(prompt: str, schema: dict, *, model: str, run=subprocess.run, executable: str | None = None) -> tuple[dict, float]:
     """Run Claude Code once with no tools; return its structured answer and reported cost."""
     executable = executable or shutil.which("claude")
@@ -212,6 +229,20 @@ def write_policy(
     report = {"model": model, "requests": len(batches), "reported_cost_usd": round(cost, 4),
               "expressions": len(fragments), "readings": len(readings), "skipped_sections": len(skips)}
     return policy, report
+
+
+def compare_policies(saved: dict, trial: dict) -> dict:
+    """What differs between two policies for one document, for a person to judge."""
+    before, after = saved.get("readings", {}), trial.get("readings", {})
+    return {
+        "skips_saved": saved.get("skip", []),
+        "skips_trial": trial.get("skip", []),
+        "readings_saved": len(before),
+        "readings_trial": len(after),
+        "readings_missing_from_trial": [name for name in before if name not in after],
+        "readings_that_differ": {name: {"saved": before[name], "trial": after[name]}
+                                 for name in before if name in after and before[name] != after[name]},
+    }
 
 
 def save_policy(policy: dict, path: Path) -> None:

@@ -8,8 +8,9 @@ from pathlib import Path
 import boto3
 
 from .audit import audit_document, write_audit
-from .capture import capture_rendered_url, capture_url
+from .capture import capture_url
 from .compare import compare_documents, write_comparison
+from .html_ingest import extract_html_capture, ingest_html
 from .listening_comparison import write_listening_comparison
 from .models import SpikeDocument
 from .narration import NarrationPolicy
@@ -27,81 +28,6 @@ from .sapi import synthesize_sapi
 from .section_tracks import build_section_tracks
 from .serve import home_network_addresses, make_server
 from .segment import segment_blocks
-from .web_extract import blocks_from_xml, extract_variants, title_from_html
-
-
-def ingest_html(url: str, slug: str, runs_dir: Path) -> Path:
-    run_dir = runs_dir / slug
-    source_path = run_dir / "source" / "source.html"
-    metadata = capture_url(url, source_path)
-    html_text = source_path.read_text(encoding="utf-8", errors="replace")
-    selected_html = html_text
-    variants = extract_variants(html_text, metadata.resolved_url, run_dir / "extraction-static")
-    title, blocks, variant_name = select_best_variant(variants, metadata.resolved_url)
-    warnings: list[str] = [f"selected static extraction variant: {variant_name}"]
-
-    if extraction_is_weak(title, blocks):
-        rendered_path = run_dir / "source" / "rendered.html"
-        rendered_metadata = capture_rendered_url(url, rendered_path)
-        rendered_html = rendered_path.read_text(encoding="utf-8", errors="replace")
-        rendered_variants = extract_variants(
-            rendered_html,
-            rendered_metadata.resolved_url,
-            run_dir / "extraction-rendered",
-        )
-        rendered_title, rendered_blocks, rendered_variant = select_best_variant(
-            rendered_variants,
-            rendered_metadata.resolved_url,
-        )
-        if extraction_score(rendered_title, rendered_blocks) > extraction_score(title, blocks):
-            title = rendered_title
-            blocks = rendered_blocks
-            metadata = rendered_metadata
-            selected_html = rendered_html
-            warnings = [
-                "static extraction failed quality heuristics; browser-rendered fallback used",
-                f"selected rendered extraction variant: {rendered_variant}",
-            ]
-
-    if not title or title.strip().isdigit():
-        fallback_title = title_from_html(selected_html)
-        if fallback_title:
-            warnings.append(f"extractor title replaced from page metadata: {title!r}")
-            title = fallback_title
-    document = SpikeDocument(
-        slug=slug,
-        source_url=url,
-        resolved_url=metadata.resolved_url,
-        title=title,
-        blocks=blocks,
-        narration_units=segment_blocks(blocks),
-        warnings=warnings,
-    )
-    write_document(document, run_dir)
-    return run_dir
-
-
-def extract_html_capture(run_dir: Path, previous: SpikeDocument) -> SpikeDocument:
-    """Re-extract a run from the capture it already holds (static, or the rendered
-    fallback if that was used), keeping its identity and source addresses."""
-    rendered = any("browser-rendered fallback used" in warning for warning in previous.warnings)
-    capture = run_dir / "source" / ("rendered.html" if rendered else "source.html")
-    html_text = capture.read_text(encoding="utf-8", errors="replace")
-    folder = run_dir / ("extraction-rendered" if rendered else "extraction-static")
-    title, blocks, variant_name = select_best_variant(extract_variants(html_text, previous.resolved_url, folder),
-                                                      previous.resolved_url)
-    if not title or title.strip().isdigit():
-        title = title_from_html(html_text) or previous.title
-    return SpikeDocument(
-        slug=previous.slug,
-        source_url=previous.source_url,
-        resolved_url=previous.resolved_url,
-        title=title,
-        blocks=blocks,
-        narration_units=segment_blocks(blocks),
-        warnings=[f"re-extracted from the preserved {'rendered' if rendered else 'static'} capture; "
-                  f"selected variant: {variant_name}"],
-    )
 
 
 def ingest_pdf(url: str, slug: str, runs_dir: Path) -> Path:
@@ -126,31 +52,6 @@ def ingest_pdf(url: str, slug: str, runs_dir: Path) -> Path:
     )
     write_document(document, run_dir)
     return run_dir
-
-
-def extraction_score(title: str | None, blocks: list) -> int:
-    text_size = sum(len(block.text) for block in blocks)
-    structure_bonus = sum(100 for block in blocks if block.kind == "heading")
-    image_bonus = sum(50 for block in blocks if block.kind == "image")
-    title_penalty = 2_000 if title and title.strip().isdigit() else 0
-    return text_size + structure_bonus + image_bonus - title_penalty
-
-
-def select_best_variant(variants: dict[str, str], source_url: str) -> tuple[str | None, list, str]:
-    candidates = []
-    for name, xml in variants.items():
-        title, blocks = blocks_from_xml(xml, source_url)
-        candidates.append((extraction_score(title, blocks), title, blocks, name))
-    _, title, blocks, name = max(candidates, key=lambda item: item[0])
-    return title, blocks, name
-
-
-def extraction_is_weak(title: str | None, blocks: list) -> bool:
-    return (
-        len(blocks) < 10
-        or sum(len(block.text) for block in blocks) < 2_000
-        or bool(title and title.strip().isdigit())
-    )
 
 
 def load_corpus(path: Path) -> list[dict[str, str]]:
@@ -283,9 +184,19 @@ def build_parser() -> argparse.ArgumentParser:
                               help="An invited reader's Polly limit per document")
     queue_parser.add_argument("--reader-allowance-usd", type=float, default=5.0,
                               help="An invited reader's Polly total, counted from their published sources")
-    queue_parser.add_argument("--claude-model", default="sonnet", help="Model that writes narration policies")
+    queue_parser.add_argument("--policy-provider", choices=["claude", "bedrock"], default="claude",
+                              help="Who writes narration policies: the claude command (until GPT-6 Luna has passed "
+                                   "its trial), or GPT-6 Luna on Amazon Bedrock, paid for from the spend ledger")
+    queue_parser.add_argument("--claude-model", default="sonnet", help="Claude model, with --policy-provider claude")
     queue_parser.add_argument("--runs-dir", type=Path, default=Path("runs/queue"))
     queue_parser.add_argument("--profile", default="dense-reader-builder")
+
+    trial_parser = subparsers.add_parser(
+        "try-policy", help="Have GPT-6 Luna write the policy of a queue run that already has one, and compare them"
+    )
+    trial_parser.add_argument("--run-dir", type=Path, required=True, help="A processed run, such as runs/queue/<item id>")
+    trial_parser.add_argument("--profile", default="dense-reader-builder")
+    trial_parser.add_argument("--execute", action="store_true", help="Make the paid request; otherwise only plan it")
 
     player_parser = subparsers.add_parser(
         "build-player",
@@ -537,7 +448,34 @@ def main() -> None:
         print(f"Ledger ${spent:.4f} of ${allowance:.2f}; ${max(allowance - spent, 0):.4f} left")
         return
 
+    if args.command == "try-policy":
+        from .bedrock_model import LUNA_MODEL, LUNA_PROVIDER, BedrockAsk, bedrock_client, most_it_could_cost_usd
+        from .hosting.notes_export import state_table
+        from .policy_writer import INSTRUCTIONS, compare_policies, document_fragments, headings_summary, write_policy
+        from .spend_ledger import SpendLedger
+
+        document = load_run_document(args.run_dir / "source")
+        saved = json.loads((args.run_dir / "policy.json").read_text(encoding="utf-8"))
+        document.slug = f"policy-trial-{args.run_dir.name}"  # names the trial in the spend ledger
+        if not args.execute:
+            fragments = document_fragments(document)
+            asked = INSTRUCTIONS + json.dumps([headings_summary(document), fragments], ensure_ascii=False)
+            print(f"dry run: {document.title!r}, {len(fragments)} expressions; at most "
+                  f"${most_it_could_cost_usd(asked):.4f} a request; add --execute to ask GPT-6 Luna")
+            return
+        session = boto3.Session(profile_name=args.profile, region_name="us-west-2")
+        ask = BedrockAsk(bedrock_client(session), SpendLedger(state_table(session)), document=document.slug)
+        policy, report = write_policy(document, model=LUNA_MODEL, provider=LUNA_PROVIDER, ask=ask)
+        comparison = {"report": report, **compare_policies(saved, policy)}
+        output = args.run_dir / "policy-trial.json"
+        output.write_text(json.dumps({"comparison": comparison, "policy": policy}, indent=2, ensure_ascii=False) + "\n",
+                          encoding="utf-8", newline="\n")
+        print(json.dumps(comparison, indent=2, ensure_ascii=False))
+        print(f"Trial policy saved to {output}; the saved policy and the published document are unchanged")
+        return
+
     if args.command == "process-queue":
+        from .bedrock_model import LUNA_MODEL, LUNA_PROVIDER
         from .hosting.api import submitter
         from .hosting.deploy import load_settings, reader_labels
         from .hosting.notes_export import state_table
@@ -562,7 +500,8 @@ def main() -> None:
         settings = QueueSettings(
             runs_dir=args.runs_dir,
             max_document_usd=args.max_document_usd,
-            model=args.claude_model,
+            model=LUNA_MODEL if args.policy_provider == "bedrock" else args.claude_model,
+            policy_provider=LUNA_PROVIDER if args.policy_provider == "bedrock" else None,
             owner_sub=hosting["OwnerSub"],
             reader_max_document_usd=args.reader_max_document_usd,
             reader_allowance_usd=args.reader_allowance_usd,

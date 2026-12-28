@@ -33,7 +33,7 @@ def test_svg_objects_become_images_and_nothing_else_changes() -> None:
 
 
 def test_extraction_keeps_svg_figures_with_their_real_address(tmp_path) -> None:
-    from dense_reader.cli import select_best_variant
+    from dense_reader.html_ingest import select_best_variant
 
     text = "This sentence gives the extractor enough prose to treat the page as an article. " * 6
     variants = extract_variants(PAGE.format(text=text), "https://arxiv.org/html/2410.03768", tmp_path)

@@ -5,6 +5,11 @@ records it as “Move the processing queue into AWS, with GPT-6 Luna writing
 narration policies”. The glossary's *Processing queue*, *Queue worker*, and
 *Document policy* entries change as each stage lands.
 
+Progress on 2026-12-28: stage 1's steps 1 and 2 are built, and the ledger is live.
+Step 3 and stage 2 are built and tested but not deployed, so **the owner's computer
+still processes the queue**. “Turning it on” lists what remains. Stage 3 is not
+started.
+
 ## Why
 
 A link queued from the reader waits until someone runs `dense-reader
@@ -42,8 +47,12 @@ Measured so far:
   55 seconds (spend ledger timestamps).
 - Claude's policy took about 10 seconds and reported USD 0.05–0.07 per document
   (decision log, 2026-11-17 and 2026-11-18).
-- Both sources queued so far were HTML: one arXiv HTML paper and one web page. No
-  queued source has needed PDF conversion yet.
+- Of the four sources queued by 2026-12-28, two were HTML (an arXiv paper and a web
+  page) and two were PDFs. Stage 2 alone would have prepared only the first two, so
+  stage 3 matters more than this proposal first assumed.
+- The 56-minute paper took 4 minutes 14 seconds from claim to publication on the
+  computer (state table timestamps). The four runs used 3,700 to 7,400 bytes of disk
+  per spoken character.
 - Docling's time and memory on a cloud CPU have not been measured.
 
 ## Recommendation
@@ -61,12 +70,17 @@ run for two hours without a progress write. Each network request already has a
 time limit (60 seconds for fetches and page loads, 15 minutes for each AI
 request), and a cloud run ends at Lambda's 15-minute limit, so in practice only a
 run on the computer that hangs, or spends two hours in one step such as PDF
-conversion, is taken over. Two gaps remain:
+conversion, is taken over. A cloud run that is nearly out of time stops by itself, saves its
+working files, and puts the source back in the queue, so the next pass continues it
+with the audio and policy it has already paid for. Two gaps remain:
 
 - a fetch or speech request already under way when the claim is lost still
   completes, and its speech is paid for;
-- a cloud run stopped at the 15-minute limit leaves its item marked as processing
-  until the two hours pass, and only then does a later pass retry it.
+- a cloud run that is cut off anyway (it crashes, or one step outlasts the time kept
+  for it) leaves its item marked as processing until the two hours pass, and loses
+  audio it had not saved.
+
+A source that runs out of time or is cut off four times is left for the computer.
 
 ### Stage 1: shared state, approvals, and the AI step
 
@@ -91,11 +105,14 @@ only ledger, the only way to approve, or a model sign-in.
    partition need no change to the builder's permissions, as the migration
    receipt already showed. Raising the allowance is one write to the total
    (`dense-reader ledger allowance`), later perhaps a control in the reader.
-   Each AI request will be recorded the same way, with its cost from the reported
-   token counts at the model's price (a setting). It counts toward the paying
+   Each AI request is recorded the same way, with its cost from the reported
+   token counts at the model's price. That cost is known only afterwards, so the
+   most the request could cost (under two cents) is charged first and the
+   difference given back. It counts toward the paying
    item's cost, and so toward the per-document limit and an invited reader's
    total, and toward the overall allowance; no request is made once the
-   allowance is used up.
+   allowance is used up. Messages in the reader still call the total “speech”,
+   since the AI step adds under a cent.
 2. **Owner approval in the reader for any reader's source** (built 2026-12-08,
    [api.py](../src/dense_reader/hosting/api.py); live once the API and site are
    deployed). `GET /queue` used to return only the caller's own items, so the
@@ -105,28 +122,36 @@ only ledger, the only way to approve, or a model sign-in.
    message written to that reader. `PATCH /queue/{itemId}` accepts the owner's
    approval for them; the owner cannot retry or remove them. Invited readers
    still see and change only their own.
-3. **The AI step through Bedrock, on the computer too.** `process-queue` writes
+3. **The AI step through Bedrock, on the computer too** (built 2026-12-28,
+   [bedrock_model.py](../src/dense_reader/bedrock_model.py); not yet used). With
+   `--policy-provider bedrock`, `process-queue` writes
    policies with GPT-6 Luna through the adapter described in “The AI step” below,
-   so the `claude` command and its sign-in are no longer needed. This needs the
+   so the `claude` command and its sign-in are not needed. Claude stays the default
+   until the trial in “Implementation order” has passed. This needs the
    builder role to gain the same Bedrock grant as the worker, an administrator
    change. Both workers then use the same model, so a policy does not depend on
    which machine prepared the source.
 
 ### Stage 2: a cloud worker for web pages and arXiv HTML
 
+Built 2026-12-28 ([queue_worker.py](../src/dense_reader/hosting/queue_worker.py),
+[worker_package.py](../src/dense_reader/hosting/worker_package.py)); not deployed.
+
 - **Function.** Python 3.12, packaged as a zip like the API (no container), with
   only the capture, extraction, segmentation, preparation, synthesis, track, and
   bundle modules and their dependencies (httpx, BeautifulSoup, lxml, trafilatura,
-  pysbd, and a pinned boto3 rather than the runtime's copy). `cli.py` imports
+  pysbd, and a pinned boto3 rather than the runtime's copy). They come from
+  `uv.lock` as ready-made Linux wheels, so the package builds on Windows: 34 MB
+  zipped and 76 MB unpacked, against Lambda's 250 MB limit. `cli.py` imports
   Docling, Playwright, RapidOCR, and the SAPI adapter at the top, so
-  `ingest_html` first moves into a module of its own. A few GB of memory, the
+  `ingest_html` moved into `html_ingest.py`. 3,008 MB of memory, the
   15-minute maximum timeout, 4,096 MiB of `/tmp` ephemeral storage, and reserved
   concurrency of one, so cloud invocations process one source at a time. An
   existing 56-minute paper's local queue run uses about 399 MiB; larger sources
   and temporary track files need more room than Lambda's 512 MiB default.
 - **Trigger.** An EventBridge schedule starts a pass every five minutes (the
   owner's choice). A pass takes the next waiting source as long as enough of its
-  15 minutes remain for another run, a margin set from measured run times, so
+  15 minutes remain for another run (10 minutes, set from measured run times), so
   sources queued together do not each wait for the next pass. A pass that finds
   nothing ends within a second or two. A claim with no progress for two hours is
   taken over, as now. Scheduled starts that wait behind a long pass are dropped
@@ -136,25 +161,33 @@ only ledger, the only way to approve, or a model sign-in.
 - **AI step.** The same Bedrock adapter as the computer uses from stage 1, with
   the worker's own role.
 - **Working files.** The run folder lives on the function's temporary disk. The
-  capture, policy, preparation report, prepared document, and audio are then
+  capture, policy, preparation report, and prepared document are then
   copied to a private `work/<item id>/` prefix in the content bucket, so a
-  failure can be diagnosed, a retry reuses audio already paid for, and a source
-  can be re-extracted without fetching it again, as `runs/queue/` allows today. A
-  lifecycle rule deletes them after a set time (proposed: 180 days). Lambda keeps
+  failure can be diagnosed and a source can be re-extracted without fetching it
+  again, as `runs/queue/` allows today. The sentence audio and figures of a source
+  that was not published are copied too, so a retry, in the cloud or on the
+  computer, reuses audio already paid for; a published source's are in its bundle
+  already. A lifecycle rule deletes the files after 180 days. Lambda keeps
   `/tmp` between runs while the function stays warm, and a pass every five
   minutes keeps it warm, so the worker deletes its run folder once the files are
   copied and clears any folder left by an earlier run before it claims an item;
   the 4,096 MiB then needs to hold only one run. Measure peak `/tmp` use on a
   larger source before deployment, and fail clearly if the run cannot fit the
   configured limit.
-- **Settings.** The owner's and invited readers' IDs reach the worker from the
-  stack parameters the API already uses (`OwnerSub`, `ReaderSubs`), and the
+- **Settings.** `CloudWorker` in the ignored `.aws/dense-reader-hosting.json` turns
+  the worker on: `"owner"` processes only the owner's sources, `"all"` also the
+  invited readers', and `"paused"` stops the schedule. Left out, `hosting-deploy`
+  deploys no worker. The IDs of the readers it serves reach it as stack parameters
+  (`OwnerSub`, `WorkerReaderSubs`); other readers' sources wait for the computer.
+  The
   content bucket's name from an environment variable, since the worker cannot
   read stack outputs. Per-document limits stay as defaults in code; the overall
   allowance lives in the ledger total.
-- **What it leaves for the computer.** A PDF source is released with a message
-  such as “PDFs are prepared on the owner's computer” and a field the cloud worker
-  skips; `process-queue` on the computer picks it up as today. Pages that need a
+- **What it leaves for the computer.** A PDF source is released with the message
+  “PDFs are prepared on the owner's computer” and a field (`needs_computer`) the
+  cloud worker skips; `process-queue` on the computer picks it up as today. So is a
+  source too long for the function's disk, or that has run out of time four times.
+  Pages that need a
   live browser still stop for manual review.
 - **Network guard.** Unchanged. Outside a VPC, Lambda has no home network to
   protect, but loopback (where Lambda's own runtime interface listens) and
@@ -203,9 +236,13 @@ What Bedrock's model card for GPT-6 Luna says, as of 2026-12-08:
   which the existing schemas already are. The adapter treats a refusal or an
   incomplete answer as a failed request, as it treats an unstructured answer now.
 - **Reasoning effort.** `none` through `max`; the default is `medium`. The
-  adapter sets it explicitly so it is visible.
+  adapter sets it explicitly so it is visible, in Converse's `outputConfig.effort`.
+  The card does not say which Converse field carries it, so the trial must confirm
+  this one is accepted.
 - **Permissions.** `bedrock:InvokeModel` on the inference profile and on the
-  account's default Bedrock project, as the card lists them. The card also names
+  account's default Bedrock project, as the card lists them, and on the model itself
+  in the three Regions, only through that profile, as Bedrock's guide to cross-Region
+  inference describes. The card also names
   an AWS Marketplace product and licence; an administrator may need to accept it
   once when the model is first used.
 - **Price.** USD 0.11 per million input tokens and USD 0.55 per million output
@@ -221,6 +258,8 @@ sources are sent to it; see “Privacy and visibility”.
 
 An administrator creates these in a CloudShell session, as with the existing
 roles; the application stack still contains no IAM resources.
+[create_aws_builder_roles.py](../tools/create_aws_builder_roles.py) has them all
+since 2026-12-28; they are not applied yet.
 
 - **New `DenseReaderQueueWorkerRole`,** trusted by Lambda:
   - DynamoDB `Query`, `GetItem`, and `PutItem` on the state table, only for the
@@ -236,8 +275,9 @@ roles; the application stack still contains no IAM resources.
   No IAM, CloudFormation, deletion, or other buckets.
 - **Deployment role:** may pass the worker role to Lambda only, and manages the
   second function and its schedule by exact name.
-- **Builder role:** gains the same Bedrock grant (stage 1). Otherwise unchanged
-  if the ledger stays in the `QUEUE` partition; the worker's package goes under
+- **Builder role:** gains the same Bedrock grant (stage 1), and may list and read
+  `work/` and the worker's logs, so a failed source can be diagnosed or continued on
+  the computer. Otherwise unchanged; the worker's package goes under
   `releases/`, like the API's. Until now, model invocation was outside every
   role's scope ([aws-builder-role.md](aws-builder-role.md)); that document
   changes to match.
@@ -266,7 +306,7 @@ and short messages, with the same short retention as the API's logs.
 | --- | --- |
 | Worker runs | About USD 0.01 per source (a few minutes at a few GB). The five-minute schedule adds about 8,600 short runs a month, under USD 0.50 at list price even at a second and 3 GB each, and likely within Lambda's free monthly allowance. |
 | AI step (GPT-6 Luna) | Under one cent per document at the model card's prices; recorded in the ledger and counted against the allowance |
-| Working files | A few MB per source; cents a month |
+| Working files | A few MB per published source; up to a few hundred MB, for 180 days, for one that failed part way; cents a month |
 | Polly | Unchanged and still capped by the ledger |
 | Stage 3, if built | About USD 0.10–0.20 a month to store a 1–2 GB image, plus longer runs |
 
@@ -319,14 +359,17 @@ sets its conditions.
 2. Owner approval in the reader. Tests: only the owner approves another reader's
    source, and invited readers still see only their own items. (Built
    2026-12-08; needs a deployment of the API and site.)
-3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer.
+3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer. (Built
+   2026-12-28; the trial, `dense-reader try-policy`, needs the builder's new grant.)
    Tests: the existing policy validation tests, provider attribution naming
    OpenAI through Amazon Bedrock, plus a refusal and an incomplete answer treated
    as failures. Then one paid trial on an already-published
    source, checked against its saved policy, before the `claude` command path is
    removed.
 4. Worker package. Test: it builds and imports without Docling, Playwright,
-   RapidOCR, or the SAPI adapter installed.
+   RapidOCR, or the SAPI adapter installed. (Built 2026-12-28. An x86 build also ran
+   under Ubuntu with only the package's own libraries: re-extracting both HTML
+   captures gave the same text as on Windows.)
 5. Deploy stage 2. Acceptance, with the computer off: a web page and an arXiv
    HTML paper queued from the phone are published; the ledger total matches the
    Polly requests; a queued PDF waits for the computer with a clear message; and
@@ -339,6 +382,40 @@ sets its conditions.
    build the container image or Fargate task the measurement calls for.
    Acceptance, with the computer off: a queued arXiv PDF and a PDF link are
    published, within the same spending checks as HTML sources.
+
+## Turning it on
+
+In this order; each step leaves the computer working as it does today.
+
+1. **Owner:** check Bedrock's terms for GPT-6 Luna: whether OpenAI receives or keeps
+   request content.
+2. **Administrator, in CloudShell:** apply the new role script, as in
+   [aws-builder-setup.md](aws-builder-setup.md) (“Role updates”). Then check the
+   account's Lambda limit:
+
+   ```bash
+   aws lambda get-account-settings --region us-west-2 --query AccountLimit
+   ```
+
+   The worker reserves one concurrent run and AWS keeps at least 10 unreserved, so
+   `ConcurrentExecutions` must be 11 or more. Some newer accounts start at 10; if so,
+   request a higher quota before step 4, or the deployment fails and rolls back.
+3. **Agent:** one paid trial, under a cent, on a source that already has a policy.
+   It compares the two and changes nothing published. If Bedrock refuses the
+   model until its Marketplace terms are accepted, an administrator accepts them.
+
+   ```powershell
+   uv run dense-reader try-policy --run-dir 'runs\queue\<item id>' --execute
+   ```
+
+4. **Owner:** set `"CloudWorker": "owner"` in `.aws/dense-reader-hosting.json`, then
+   run `hosting-deploy` and `publish-site`. This also makes stage 1's step 2 live.
+5. Run the acceptance checks for stage 2 above, with the computer off.
+6. **Owner:** tell invited readers about the change
+   ([invite-a-reader.md](invite-a-reader.md)), then set `CloudWorker` to `"all"` and
+   deploy again.
+
+To stop the worker, set `CloudWorker` to `"paused"` and deploy.
 
 ## Choices
 

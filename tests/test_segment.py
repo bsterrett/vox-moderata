@@ -1,6 +1,6 @@
 from dense_reader.models import Block, SourceRef
 from dense_reader.segment import segment_blocks
-from dense_reader.cli import extraction_is_weak, extraction_score
+from dense_reader.html_ingest import extraction_is_weak, extraction_score
 from dense_reader.web_extract import blocks_from_xml, title_from_html
 
 

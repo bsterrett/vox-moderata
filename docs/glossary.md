@@ -133,11 +133,19 @@ should not change without a decision-log entry.
   new speech cost.
 - **Migration receipt:** a digest of one verified legacy document partition,
   recorded at cutover so later edits and deletions stay with the reader.
-- **Queue worker:** `dense-reader process-queue`, run on the owner's computer,
-  which claims and processes queue items, fetching only public addresses.
+- **Queue worker:** a program that claims and processes queue items, fetching only
+  public addresses: `dense-reader process-queue`, run on the owner's computer.
+- **Cloud worker:** the queue worker as a scheduled Lambda function (built
+  2026-12-28, not yet deployed). Each scheduled run is a **pass**. It leaves PDFs, and
+  sources it cannot finish, for the computer.
+- **Working files:** what preparing one queue item produces: the capture, the
+  document policy, the prepared document, and its audio. On the computer they are in
+  `runs/queue/<item id>/`; the cloud worker saves its own under `work/<item id>/` in
+  the content bucket for 180 days.
 - **Claim token:** a unique value on each queue claim. Progress writes require
   the current token, so a run whose claim was taken over cannot save results.
-- **Spend ledger:** the record of every paid request (Polly speech so far) and
+- **Spend ledger:** the record of every paid request (Polly speech, and GPT-6 Luna
+  once it is used) and
   their running total, held against the owner's **spend allowance**, the overall
   limit on that total. Each request's cost is charged before it is made, so no
   run passes the allowance. Kept in the state table's `QUEUE` partition since
@@ -146,13 +154,16 @@ should not change without a decision-log entry.
   record.
 - **Document policy (narration policy file):** the per-document rules for which
   sections are announced and skipped and how LaTeX is read aloud. Reviewed by hand
-  for the Hidden Messages paper; written by Claude for queued sources.
+  for the Hidden Messages paper; written by Claude for queued sources, and by GPT-6
+  Luna once it has passed its trial.
 - **Builder role:** the short-lived AWS identity assumed by local agents to
   publish artifacts, prepare speech, and request project infrastructure changes.
 - **Deployment role:** the AWS identity CloudFormation assumes to provision and
   update only the project's allowed infrastructure.
 - **Runtime role:** the AWS identity used by the hosted API for its limited data
   and logging operations; it cannot deploy infrastructure.
+- **Worker role:** the AWS identity of the cloud worker. It reaches only the queue and
+  spend ledger, published documents and working files, Polly, and GPT-6 Luna.
 - **Bootstrap:** the initial administrator setup of roles, permission limits,
   and prerequisites needed before agents can provision the application.
 - **Resource binding:** an administrator-supplied resource ID used to restrict

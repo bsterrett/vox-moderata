@@ -36,3 +36,13 @@ testpaths = ["tests"]
 dev = [
     "pytest>=8.3,<10",
 ]
+# What the cloud queue worker's Lambda package contains (hosting/worker_package.py),
+# at the versions uv.lock already pins for the project.
+worker = [
+    "beautifulsoup4",
+    "boto3",
+    "httpx",
+    "lxml",
+    "pysbd",
+    "trafilatura",
+]

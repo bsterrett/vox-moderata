@@ -206,7 +206,7 @@ def test_deploys_keep_the_api_up_once_the_stack_exists(monkeypatch) -> None:
     pytest.importorskip("botocore")
     from dense_reader.hosting import deploy
 
-    def deploy_stack(session, settings, *, code_key="", log=print):
+    def deploy_stack(session, settings, *, code_key="", worker_key="", log=print):
         session.change_sets.append(code_key)
         session.outputs = {**(session.outputs or {}), "DeployBucket": "deploy-bucket"}
         return session.outputs
