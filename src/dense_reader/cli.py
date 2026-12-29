@@ -185,8 +185,9 @@ def build_parser() -> argparse.ArgumentParser:
     queue_parser.add_argument("--reader-allowance-usd", type=float, default=5.0,
                               help="An invited reader's Polly total, counted from their published sources")
     queue_parser.add_argument("--policy-provider", choices=["claude", "bedrock"], default="claude",
-                              help="Who writes narration policies: the claude command (until GPT-6 Luna has passed "
-                                   "its trial), or GPT-6 Luna on Amazon Bedrock, paid for from the spend ledger")
+                              help="Who writes narration policies: the claude command (until invited readers have "
+                                   "been told of the change), or GPT-6 Luna on Amazon Bedrock, paid for from the "
+                                   "spend ledger")
     queue_parser.add_argument("--claude-model", default="sonnet", help="Claude model, with --policy-provider claude")
     queue_parser.add_argument("--runs-dir", type=Path, default=Path("runs/queue"))
     queue_parser.add_argument("--profile", default="dense-reader-builder")

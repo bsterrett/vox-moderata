@@ -154,8 +154,8 @@ should not change without a decision-log entry.
   record.
 - **Document policy (narration policy file):** the per-document rules for which
   sections are announced and skipped and how LaTeX is read aloud. Reviewed by hand
-  for the Hidden Messages paper; written by Claude for queued sources, and by GPT-6
-  Luna once it has passed its trial.
+  for the Hidden Messages paper; written by Claude for sources processed on the
+  owner's computer, and by GPT-6 Luna in the cloud queue worker.
 - **Builder role:** the short-lived AWS identity assumed by local agents to
   publish artifacts, prepare speech, and request project infrastructure changes.
 - **Deployment role:** the AWS identity CloudFormation assumes to provision and

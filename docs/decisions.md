@@ -969,6 +969,11 @@ terms and told them. The first two PDFs were queued that day, half of all source
 far, which raises the priority of stage 3. The account's first call to GPT-6 Luna
 accepts OpenAI's licence, so the owner makes it, as administrator, before the trial.
 
+Update 2026-12-28, later: the owner accepted the licence and GPT-6 Luna passed its
+trial on a published arXiv paper, at USD 0.002 a request (results in the proposal). It
+is ready for the cloud worker. `process-queue` on the computer keeps Claude as its
+default until invited readers have been told of the change.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is

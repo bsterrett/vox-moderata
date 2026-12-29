@@ -180,8 +180,8 @@ uv run dense-reader publish-document --run-dir 'runs\hidden-messages' --document
 `process-queue` handles sources queued from the reader's library page, by the
 owner or an invited reader. It captures public sources,
 has Claude (through the `claude` command, with no tools) write its narration
-policy (or GPT-6 Luna on Amazon Bedrock, with `--policy-provider bedrock`, once the
-builder role may call it), prepares narration, and publishes it after Polly synthesis. A source
+policy (or GPT-6 Luna on Amazon Bedrock, with `--policy-provider bedrock`; tell
+invited readers before using it on their sources), prepares narration, and publishes it after Polly synthesis. A source
 already prepared, including one published by hand, is reused. Queued pages
 that require live browser rendering stop for manual review. A source whose
 estimate is above `--max-document-usd` (default 2) waits for approval in the reader; an invited

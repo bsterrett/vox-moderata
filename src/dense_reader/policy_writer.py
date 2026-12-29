@@ -4,9 +4,9 @@ The Hidden Messages paper's policy was written by Claude in a working session an
 reviewed there. Queued documents get the same kind of policy without a session: a
 model is given only the document's title, its headings with their opening words,
 and the LaTeX expressions found in it, and required to answer in a fixed JSON
-schema. The model is GPT-6 Luna on Amazon Bedrock (`bedrock_model.py`) or, until
-that has passed its trial, Claude through the Claude Code command line with no
-tools (``ask_claude``). The answer is validated before use:
+schema. The model is GPT-6 Luna on Amazon Bedrock (`bedrock_model.py`) in the cloud
+worker and, on the computer, Claude through the Claude Code command line with no
+tools (``ask_claude``) unless Luna is chosen. The answer is validated before use:
 
 - ``skip``: sections announced once and not narrated (reference lists, and
   appendices that are prompt text, transcripts, raw data, or code);
@@ -65,13 +65,19 @@ SKIP: list sections to announce once and not narrate. Skip only:
 - the reference list or bibliography;
 - appendices that are prompt text, example transcripts, raw data, or code listings.
 Never skip the abstract, the body, or appendices written as prose. When unsure,
-do not skip. "start" is the exact text of the skipped section's heading, copied
+do not skip. Judge each heading's section by itself: end a skip before the first
+section that has explanation or discussion of its own, even if the sections around
+it are skipped. In the headings list, "paragraphs" counts everything directly under
+a heading, "tables" says how many of those are tables, and "opens_with" is the start
+of its first text outside a table. "start" is the exact text of the skipped section's heading, copied
 from the headings list. "end" is the exact text of the first heading after the
 skipped range that should be narrated again, or null if the skip runs to the end
 of the document. Skipping a heading skips everything until "end", including
-subsections. The announcement is short and spoken, for example
-"References, {entries} entries, skipped." or "Appendix D, prompt text, skipped.";
-"{entries}" is replaced by the number of skipped paragraphs.
+subsections. The announcement is short, spoken, and names only the part skipped,
+for example "References, {entries} entries, skipped.", "Appendix D, prompt text,
+skipped.", or "Appendix B point 3, prompt text, skipped." when only B.3 is skipped.
+Write "{entries}" itself, never a number: it is replaced by the number of skipped
+paragraphs.
 
 READINGS: give a spoken English reading for every LaTeX expression listed, the
 way a careful human reader would say it aloud to a listener: "x sub i squared",
@@ -97,10 +103,13 @@ def headings_summary(document: SpikeDocument) -> list[dict]:
             if later.kind == "heading":
                 break
             following.append(later)
-        preview = next((item.text for item in following if item.text.strip()), "")
+        written = [item for item in following if item.text.strip()]
+        # A section that opens with a table may still go on to explain it.
+        preview = next((item.text for item in written if item.kind != "table"), written[0].text if written else "")
         headings.append({
             "heading": block.text.strip(),
             "paragraphs": len(following),
+            "tables": sum(item.kind == "table" for item in following),
             "opens_with": preview[:PREVIEW_CHARACTERS],
         })
     return headings

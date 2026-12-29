@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -663,6 +664,22 @@ def test_policy_writer_keeps_only_valid_answers() -> None:
                                             provider="OpenAI on Amazon Bedrock", ask=ask)
     assert bedrock["reading_author"] == "OpenAI on Amazon Bedrock (us.openai.gpt-6-luna), via the processing queue"
     assert "Claude" not in bedrock["description"]
+
+
+def test_a_section_that_opens_with_a_table_is_described_by_its_prose() -> None:
+    # The first GPT-6 Luna trial skipped such a section: all it was told of was the table.
+    document = _document()
+    template = document.blocks[-1]
+    document.blocks = [replace(template, id=f"b{number}", kind=kind, text=text) for number, (kind, text) in enumerate([
+        ("heading", "C.2 Samples"), ("table", "Label Input Reward"),
+        ("heading", "C.3 Strategies"), ("table", "Model A Model B"), ("paragraph", "The sender invents details."),
+        ("heading", "Appendix D"),
+    ])]
+    assert policy_writer.headings_summary(document) == [
+        {"heading": "C.2 Samples", "paragraphs": 1, "tables": 1, "opens_with": "Label Input Reward"},
+        {"heading": "C.3 Strategies", "paragraphs": 2, "tables": 1, "opens_with": "The sender invents details."},
+        {"heading": "Appendix D", "paragraphs": 0, "tables": 0, "opens_with": ""},
+    ]
 
 
 def test_policy_writer_runs_claude_without_tools(monkeypatch) -> None:

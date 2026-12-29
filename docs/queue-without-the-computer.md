@@ -7,8 +7,9 @@ narration policies”. The glossary's *Processing queue*, *Queue worker*, and
 
 Progress on 2026-12-28: stage 1's steps 1 and 2 are built, and the ledger is live.
 Step 3 and stage 2 are built and tested but not deployed, so **the owner's computer
-still processes the queue**. The roles they need were applied the same day; the
-model's licence and the paid trial come next. “Turning it on” lists what remains.
+still processes the queue**. The same day the roles were applied, the owner accepted
+the model's licence, and GPT-6 Luna passed its trial. Deploying the worker is next;
+“Turning it on” lists what remains.
 Stage 3 is not started.
 
 ## Why
@@ -124,14 +125,13 @@ only ledger, the only way to approve, or a model sign-in.
    approval for them; the owner cannot retry or remove them. Invited readers
    still see and change only their own.
 3. **The AI step through Bedrock, on the computer too** (built 2026-12-28,
-   [bedrock_model.py](../src/dense_reader/bedrock_model.py); not yet used). With
+   [bedrock_model.py](../src/dense_reader/bedrock_model.py)). With
    `--policy-provider bedrock`, `process-queue` writes
    policies with GPT-6 Luna through the adapter described in “The AI step” below,
    so the `claude` command and its sign-in are not needed. Claude stays the default
-   until the trial in “Implementation order” has passed. This needs the
-   builder role to gain the same Bedrock grant as the worker, an administrator
-   change. Both workers then use the same model, so a policy does not depend on
-   which machine prepared the source.
+   on the computer until invited readers have been told of the change; after that,
+   both workers use the same model, so a policy does not depend on which machine
+   prepared the source. The builder role has the same Bedrock grant as the worker.
 
 ### Stage 2: a cloud worker for web pages and arXiv HTML
 
@@ -376,7 +376,7 @@ sets its conditions.
    source, and invited readers still see only their own items. (Built
    2026-12-08; needs a deployment of the API and site.)
 3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer. (Built
-   2026-12-28; the trial, `dense-reader try-policy`, waits for the model's licence.)
+   2026-12-28; the trial passed that day, see “The trial” below.)
    Tests: the existing policy validation tests, provider attribution naming
    OpenAI through Amazon Bedrock, plus a refusal and an incomplete answer treated
    as failures. Then one paid trial on an already-published
@@ -399,13 +399,35 @@ sets its conditions.
    Acceptance, with the computer off: a queued arXiv PDF and a PDF link are
    published, within the same spending checks as HTML sources.
 
+### The trial
+
+On 2026-12-28 `dense-reader try-policy` had GPT-6 Luna write the policy of the queued
+arXiv paper, which has 67 expressions and a policy Claude wrote. Each request cost
+USD 0.002, and the first took 23 seconds.
+
+- **Readings:** all 67, with none refused. They differ from Claude's mainly in saying
+  “r sub task” where Claude said “r task”, which is what the instructions ask for.
+- **Skips, first request:** the same three ranges as Claude's, plus one covering C.2
+  and C.3 of an appendix. C.2 is nearly all transcript tables, but C.3 has a few
+  paragraphs of explanation. The request had described C.3 only by the table it opens
+  with. Luna also wrote “47 entries” (correct) instead of the `{entries}` placeholder.
+- **Change:** the request now says how many of a section's paragraphs are tables and
+  quotes its first text outside a table. The instructions say to judge each section by
+  itself, to name only the part skipped, and to write the placeholder. They apply to
+  Claude too.
+- **Skips, second request:** the reference list and the two prompt sections only, so
+  it now narrates more than Claude's policy did (the sample strategies in Appendix E).
+
+This is one paper and two answers. A long paper with several requests, and a page
+without expressions, have not been tried.
+
 ## Turning it on
 
 In this order; each step leaves the computer working as it does today.
 
 1. **Administrator, in CloudShell:** apply the new role script, as in
    [aws-builder-setup.md](aws-builder-setup.md) (“Role updates”); done 2026-12-28. Then
-   check the account's Lambda limit:
+   check the account's Lambda limit (1,000 on 2026-12-28):
 
    ```bash
    aws lambda get-account-settings --region us-west-2 --query AccountLimit
@@ -414,7 +436,7 @@ In this order; each step leaves the computer working as it does today.
    The worker reserves one concurrent run and AWS keeps at least 10 unreserved, so
    `ConcurrentExecutions` must be 11 or more. Some newer accounts start at 10; if so,
    request a higher quota before step 4, or the deployment fails and rolls back.
-2. **Owner, in the same CloudShell:** read
+2. **Owner, in the same CloudShell** (done 2026-12-28): read
    [OpenAI's licence for Bedrock](https://aws.amazon.com/legal/bedrock/third-party-models/)
    and what “The AI step” says about request content. Making the model's first call
    accepts the licence for the account; this one costs well under a cent:
@@ -425,8 +447,9 @@ In this order; each step leaves the computer working as it does today.
 
    It is outside the spend ledger, which records only the application's requests. AWS
    may take up to 15 minutes to finish the subscription.
-3. **Agent:** one paid trial, about two cents at most, on a source that already has a
-   policy. It compares the two and changes nothing published.
+3. **Agent** (done 2026-12-28; see “The trial”): one paid trial, about two cents at
+   most, on a source that already has a policy. It compares the two and changes
+   nothing published.
 
    ```powershell
    uv run dense-reader try-policy --run-dir 'runs\queue\<item id>' --execute

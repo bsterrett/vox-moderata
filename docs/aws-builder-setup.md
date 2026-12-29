@@ -189,8 +189,9 @@ only roles owned by this script and never changes their trust or other policies.
   Lambda and manage the worker function and its five-minute schedule by exact name.
   The API role is unchanged. Applied by the owner the same day with the roles-only
   command above: policy validation reported no findings and 70 simulations passed. A
-  live check showed the builder listing `work/` and refused an ungranted prefix. The
-  builder's call to GPT-6 Luna is not tested yet; it needs the model's licence first
+  live check showed the builder listing `work/` and refused an ungranted prefix, and,
+  once the owner had accepted the model's licence, the builder called GPT-6 Luna. The
+  worker and deployment grants are untested until the worker is deployed
   ([Turning it on](queue-without-the-computer.md#turning-it-on)).
 
 ## Verification limits
