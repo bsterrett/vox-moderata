@@ -122,7 +122,7 @@ should not change without a decision-log entry.
 - **Library (a reader's):** the published documents a reader may open: those
   their own queue items became, plus, for the owner, documents published by hand.
 - **Processing queue:** sources readers add from the reader's library page,
-  waiting for the owner's computer to prepare, voice, and publish them. Each
+  waiting for a queue worker to prepare, voice, and publish them. Each
   **queue item** is *queued*, *processing*, *published*, *failed*, or *needs
   approval* (its Polly estimate is above a per-document cap or an invited
   reader's allowance). Each reader sees only their own items, except that the
@@ -135,9 +135,9 @@ should not change without a decision-log entry.
   recorded at cutover so later edits and deletions stay with the reader.
 - **Queue worker:** a program that claims and processes queue items, fetching only
   public addresses: `dense-reader process-queue`, run on the owner's computer.
-- **Cloud worker:** the queue worker as a scheduled Lambda function (built
-  2026-12-28, not yet deployed). Each scheduled run is a **pass**. It leaves PDFs, and
-  sources it cannot finish, for the computer.
+- **Cloud worker:** the queue worker as a scheduled Lambda function (deployed
+  2026-12-28, for the owner's sources only). Each scheduled run is a **pass**. It
+  leaves PDFs, and sources it cannot finish, for the computer.
 - **Working files:** what preparing one queue item produces: the capture, the
   document policy, the prepared document, and its audio. On the computer they are in
   `runs/queue/<item id>/`; the cloud worker saves its own under `work/<item id>/` in

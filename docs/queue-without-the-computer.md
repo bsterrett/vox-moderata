@@ -5,12 +5,12 @@ records it as “Move the processing queue into AWS, with GPT-6 Luna writing
 narration policies”. The glossary's *Processing queue*, *Queue worker*, and
 *Document policy* entries change as each stage lands.
 
-Progress on 2026-12-28: stage 1's steps 1 and 2 are built, and the ledger is live.
-Step 3 and stage 2 are built and tested but not deployed, so **the owner's computer
-still processes the queue**. The same day the roles were applied, the owner accepted
-the model's licence, and GPT-6 Luna passed its trial. Deploying the worker is next;
-“Turning it on” lists what remains.
-Stage 3 is not started.
+Progress on 2026-12-28: stages 1 and 2 are deployed. **The cloud worker runs every
+five minutes for the owner's web pages and arXiv HTML papers.** It has not prepared
+a source yet: its acceptance checks are next (“Turning it on”, step 5). PDFs and
+invited readers' sources still need the owner's computer. Stage 3 is not started.
+“Why” and “What the queue worker depends on today” describe the queue before this
+change.
 
 ## Why
 
@@ -116,8 +116,8 @@ only ledger, the only way to approve, or a model sign-in.
    allowance is used up. Messages in the reader still call the total “speech”,
    since the AI step adds under a cent.
 2. **Owner approval in the reader for any reader's source** (built 2026-12-08,
-   [api.py](../src/dense_reader/hosting/api.py); live once the API and site are
-   deployed). `GET /queue` used to return only the caller's own items, so the
+   [api.py](../src/dense_reader/hosting/api.py); live since
+   2026-12-28). `GET /queue` used to return only the caller's own items, so the
    owner could not see an invited reader's source waiting for approval. The
    owner's view now adds other readers' sources while they wait for approval,
    marked as another reader's and described by their estimate rather than the
@@ -136,7 +136,8 @@ only ledger, the only way to approve, or a model sign-in.
 ### Stage 2: a cloud worker for web pages and arXiv HTML
 
 Built 2026-12-28 ([queue_worker.py](../src/dense_reader/hosting/queue_worker.py),
-[worker_package.py](../src/dense_reader/hosting/worker_package.py)); not deployed.
+[worker_package.py](../src/dense_reader/hosting/worker_package.py));
+deployed the same day.
 
 - **Function.** Python 3.12, packaged as a zip like the API (no container), with
   only the capture, extraction, segmentation, preparation, synthesis, track, and
@@ -374,7 +375,7 @@ sets its conditions.
    imported into the live table the same day with a USD 10 allowance.)
 2. Owner approval in the reader. Tests: only the owner approves another reader's
    source, and invited readers still see only their own items. (Built
-   2026-12-08; needs a deployment of the API and site.)
+   2026-12-08, deployed 2026-12-28.)
 3. Bedrock adapter for GPT-6 Luna, used by `process-queue` on the computer. (Built
    2026-12-28; the trial passed that day, see “The trial” below.)
    Tests: the existing policy validation tests, provider attribution naming
@@ -455,9 +456,11 @@ In this order; each step leaves the computer working as it does today.
    uv run dense-reader try-policy --run-dir 'runs\queue\<item id>' --execute
    ```
 
-4. **Owner:** set `"CloudWorker": "owner"` in `.aws/dense-reader-hosting.json`, then
-   run `hosting-deploy` and `publish-site`. This also makes stage 1's step 2 live.
-5. Run the acceptance checks for stage 2 above, with the computer off.
+4. **Owner** (done 2026-12-28): set `"CloudWorker": "owner"` in
+   `.aws/dense-reader-hosting.json`, then run `hosting-deploy` and `publish-site`. This also makes stage 1's step 2 live.
+5. Run the acceptance checks for stage 2 above, with the computer off. (Seen so far, on
+   2026-12-28: the first scheduled run started in 0.9 seconds, found the queue empty in
+   0.2 seconds, and used 88 MB of memory. No source has been through it yet.)
 6. **Owner:** tell invited readers about the change
    ([invite-a-reader.md](invite-a-reader.md)), then set `CloudWorker` to `"all"` and
    deploy again.

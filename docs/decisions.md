@@ -974,6 +974,11 @@ trial on a published arXiv paper, at USD 0.002 a request (results in the proposa
 is ready for the cloud worker. `process-queue` on the computer keeps Claude as its
 default until invited readers have been told of the change.
 
+Update 2026-12-28, deployed: the owner chose to deploy the worker running, for the
+owner's sources only. The API and site were updated with it, so owner approval in the
+reader is live. The first scheduled run found an empty queue and finished without
+errors; the acceptance checks, with the computer off, are still to do.
+
 ## Open
 
 - Product name (the GitHub repository is named `vox-moderata`; whether that is

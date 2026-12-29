@@ -118,7 +118,7 @@ Deploy the experience as an HTTPS web application that works from the same URL
 on an Android phone and a computer. The first hosted slice plays documents and
 audio prepared on the owner's computer and published to a private library;
 links queued from the phone, processed on the owner's computer, arrived on
-2026-11-17; cloud processing comes later. Include private sign-in and
+2026-11-17; cloud processing of web pages was deployed on 2026-12-28. Include private sign-in and
 synchronized reading position in this first hosted version, as selected on
 2026-11-14. The computer need not remain running after publication.
 

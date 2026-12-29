@@ -40,8 +40,8 @@ flowchart LR
 ```
 
 A fourth role, `DenseReaderQueueWorkerRole`, is for the cloud queue worker
-(created 2026-12-28; the worker itself is not deployed yet); see “Queue worker
-permission specification”.
+(created 2026-12-28, in use since that day); see “Queue worker permission
+specification”.
 
 The administrator setup creates only these roles and a narrow source-user
 AssumeRole grant. Hosting resources are provisioned separately. Initial policies

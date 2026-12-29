@@ -191,8 +191,9 @@ only roles owned by this script and never changes their trust or other policies.
   command above: policy validation reported no findings and 70 simulations passed. A
   live check showed the builder listing `work/` and refused an ungranted prefix, and,
   once the owner had accepted the model's licence, the builder called GPT-6 Luna. The
-  worker and deployment grants are untested until the worker is deployed
-  ([Turning it on](queue-without-the-computer.md#turning-it-on)).
+  deployment role then created the worker and its schedule, and the worker's first
+  scheduled run read the queue. Its other grants are untested until it prepares a
+  source ([Turning it on](queue-without-the-computer.md#turning-it-on)).
 
 ## Verification limits
 

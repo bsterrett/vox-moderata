@@ -47,8 +47,10 @@ links); `process-queue` on the owner's computer prepares, voices, and publishes
 them (2026-11-17). The invited-reader API and site are live as of 2026-11-18,
 with one invited account configured. Each reader has their own library, positions,
 notes, and spending limits. The [invitation guide](docs/invite-a-reader.md)
-covers adding a reader. A cloud worker that runs the queue without the computer is
-built but not deployed ([what remains](docs/queue-without-the-computer.md#turning-it-on)).
+covers adding a reader. Since 2026-12-28 a cloud worker runs every five minutes for the
+owner's queued web pages and arXiv HTML papers, so those should not need the computer; it
+has not prepared a source yet ([what remains](docs/queue-without-the-computer.md#turning-it-on)).
+PDFs and invited readers' sources still wait for the computer.
 Not built yet: compressed audio, and PDF conversion in the cloud. Polly spending so
 far is about USD 2.50 of a USD 10 allowance, kept in the spend ledger; the USD 50/month hosting target is a
 planning and alert threshold.
@@ -187,7 +189,7 @@ that require live browser rendering stop for manual review. A source whose
 estimate is above `--max-document-usd` (default 2) waits for approval in the reader; an invited
 reader's source waits above `--reader-max-document-usd` (default 2) or past
 `--reader-allowance-usd` (default 5 in total), and only the owner approves it,
-in the reader (once the API and site are deployed) or with `--approve <item id>`.
+in the reader or with `--approve <item id>`.
 The spend ledger's allowance caps the total.
 `--list` shows the queue with each item's reader and ID, and `--once` processes a
 single source.
